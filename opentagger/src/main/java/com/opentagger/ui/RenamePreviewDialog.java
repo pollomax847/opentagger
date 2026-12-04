@@ -404,13 +404,13 @@ public class RenamePreviewDialog extends JDialog {
                 if (row < 0 || row >= visibleRows.size()) return this;
                 DisplayRow dr = visibleRows.get(row);
                 if (dr.isHeader()) {
-                    setFont(getFont().deriveFont(Font.BOLD));
+                    setFont(UiFonts.derive(getFont(), Font.BOLD));
                     if (!sel) {
                         setBackground(tbl.getBackground().darker());
                         setForeground(UIManager.getColor("Label.foreground"));
                     }
                 } else {
-                    setFont(getFont().deriveFont(Font.PLAIN));
+                    setFont(UiFonts.derive(getFont(), Font.PLAIN));
                     if (!sel) {
                         setBackground(tbl.getBackground());
                         setForeground(switch (dr.row().state()) {

@@ -116,7 +116,7 @@ public class CorrectionsPanel extends JPanel {
                 if (col == MODE_COL && !sel && RuleModes.get(rows.get(m)) == RuleModes.Mode.AUTO) {
                     super.getTableCellRendererComponent(t, shownValue, sel, foc, row, col);
                     setForeground(new Color(0x66BB6A));
-                    setFont(getFont().deriveFont(Font.BOLD));
+                    setFont(UiFonts.derive(getFont(), Font.BOLD));
                     setToolTipText(I18n.t("Corrigée sans demander après chaque scan (annulable : Édition → Annuler un enregistrement)"));
                     setHorizontalAlignment(LEFT);
                     return this;
@@ -130,7 +130,7 @@ public class CorrectionsPanel extends JPanel {
                     else if (col == 2 && v instanceof Integer n && n > 0) setForeground(new Color(0x66BB6A));
                     else setForeground(base);
                 }
-                setFont(getFont().deriveFont(!empty && col == 0 ? Font.BOLD : Font.PLAIN));
+                setFont(UiFonts.derive(getFont(), !empty && col == 0 ? Font.BOLD : Font.PLAIN));
                 return this;
             }
         };

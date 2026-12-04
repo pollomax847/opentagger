@@ -227,7 +227,7 @@ public class CoverFlowPanel extends JComponent {
 
     private void drawEmptyMessage(Graphics2D g2, int w, int h) {
         g2.setColor(new Color(0x888888));
-        g2.setFont(getFont().deriveFont(Font.PLAIN, 14f));
+        g2.setFont(UiFonts.derive(getFont(), Font.PLAIN, 14f));
         String msg = "Aucun album tagué à afficher";
         FontMetrics fm = g2.getFontMetrics();
         g2.drawString(msg, (w - fm.stringWidth(msg)) / 2, h / 2);

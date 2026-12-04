@@ -42,8 +42,20 @@ public final class SelfHealthMonitor {
     // sauvegarde. earlyoom tuait historiquement vers 10-12 Go de RSS — 12 Go laisse encore une
     // marge avant ce point, plus fine qu'avant mais jugée acceptable par l'utilisateur en échange
     // de nettement plus de temps de taguage réel entre deux redémarrages.
+    // 2026-12-04 : une vraie cause de la croissance mémoire trouvée — une police dérivée créée à chaque
+    // cellule dessinée en vue arborescence (~2 Go de tas en 26 min), corrigée via ui.UiFonts.
     private static final long   RSS_LIMIT_KB          = 12L * 1024 * 1024; // 12 Go
-    private static final double MIN_AVAILABLE_PERCENT = 15.0;             // système
+    // Mémoire système : même règle qu'earlyoom (il ne tue que si la RAM disponible ET le swap libre sont
+    // TOUS LES DEUX sous 10 %), avec un peu d'avance. Avant le 2026-12-04, la règle était « RAM disponible
+    // < 15 % » seule : 6 redémarrages en 31 h (12-03 10:45 → 12-04 17:33) à 3,7-14,7 % de RAM disponible
+    // alors que la moitié du swap était libre — earlyoom n'aurait rien tué, et chaque redémarrage
+    // rescannait toute la bibliothèque (plainte utilisateur : « l'app reboot sans arrêt quand le cpu et la
+    // ram sont très sollicités »). Sans swap, seul le seuil RAM compte (earlyoom fait pareil).
+    private static final double MIN_AVAILABLE_PERCENT = 12.0;             // RAM disponible, système
+    private static final double MIN_SWAP_FREE_PERCENT = 20.0;             // swap libre, système
+    // Au-dessous de ce seuil, on note seulement dans le journal (une fois par épisode) — utile pour
+    // expliquer une lenteur, sans relancer.
+    private static final double WARN_AVAILABLE_PERCENT = 15.0;
     // Le déclencheur "mémoire système basse" n'a de sens que si CETTE appli en est une cause notable :
     // earlyoom tue le plus gros consommateur, pas une appli de 200 Mo. Trouvé en direct le 2026-09-20 à 13:04 :
     // Picard (8,2 Go de RSS, lancé en parallèle) faisait passer la mémoire disponible sous 15 % ; OpenTagger,
@@ -65,52 +77,88 @@ public final class SelfHealthMonitor {
         t.start();
     }
 
+    private static volatile boolean lowMemoryLogged = false;
+
     private static void check() {
         if (restarting) return;
         if (System.currentTimeMillis() - START_TIME_MS < MIN_UPTIME_MS) return;
         try {
             long rssKb = readOwnRssKb();
-            double availPct = readSystemAvailablePercent();
-            boolean rssTooHigh = rssKb > 0 && rssKb > RSS_LIMIT_KB;
-            boolean systemLow  = availPct >= 0 && availPct < MIN_AVAILABLE_PERCENT
-                    && rssKb >= SYSTEM_LOW_MIN_OWN_RSS_KB;
-            if (rssTooHigh || systemLow) {
-                String reason = rssTooHigh
-                        ? String.format("RSS appli = %.1f Go (limite %.1f Go)",
-                                rssKb / 1024.0 / 1024.0, RSS_LIMIT_KB / 1024.0 / 1024.0)
-                        : String.format("mémoire système disponible = %.1f%% (seuil %.1f%%)",
-                                availPct, MIN_AVAILABLE_PERCENT);
+            long[] mem = parseMeminfo(Files.readString(Path.of("/proc/meminfo"), StandardCharsets.UTF_8));
+            String reason = restartReason(rssKb, mem[0], mem[1], mem[2], mem[3]);
+            if (reason != null) {
                 System.out.println("[OT] ⚠ SelfHealthMonitor : redémarrage préventif — " + reason);
                 restart();
+                return;
             }
+            double availPct = percent(mem[1], mem[0]);
+            boolean low = availPct >= 0 && availPct < WARN_AVAILABLE_PERCENT;
+            if (low && !lowMemoryLogged) {
+                System.out.printf("[OT] SelfHealthMonitor : mémoire système basse (%.1f %% disponible, swap libre %.0f %%, "
+                        + "appli %.1f Go) — pas de redémarrage tant que le swap a de la marge%n",
+                        availPct, swapFreePercent(mem[2], mem[3]), rssKb / 1024.0 / 1024.0);
+            }
+            lowMemoryLogged = low;
         } catch (Exception ignored) {
             // Ne doit jamais perturber l'appli — un souci de lecture /proc n'est pas assez grave
             // pour justifier une action, on retentera au prochain cycle (60s).
         }
     }
 
+    /**
+     * Raison d'un redémarrage préventif, ou null s'il n'y a pas lieu d'en faire un. Valeurs en kio ;
+     * -1 = inconnu (jamais de redémarrage sur une valeur inconnue).
+     */
+    static String restartReason(long rssKb, long memTotalKb, long memAvailableKb, long swapTotalKb, long swapFreeKb) {
+        if (rssKb > 0 && rssKb > RSS_LIMIT_KB)
+            return String.format("RSS appli = %.1f Go (limite %.1f Go)",
+                    rssKb / 1024.0 / 1024.0, RSS_LIMIT_KB / 1024.0 / 1024.0);
+        double availPct = percent(memAvailableKb, memTotalKb);
+        if (availPct < 0 || availPct >= MIN_AVAILABLE_PERCENT) return null;
+        if (rssKb < SYSTEM_LOW_MIN_OWN_RSS_KB) return null;            // pas nous le problème
+        double swapPct = swapFreePercent(swapTotalKb, swapFreeKb);
+        if (swapPct < 0 || swapPct >= MIN_SWAP_FREE_PERCENT) return null; // le swap a encore de la marge
+        return String.format("mémoire système disponible = %.1f %% (seuil %.0f %%) et swap libre = %.0f %% (seuil %.0f %%)",
+                availPct, MIN_AVAILABLE_PERCENT, swapPct, MIN_SWAP_FREE_PERCENT);
+    }
+
+    private static double percent(long part, long total) {
+        if (total <= 0 || part < 0) return -1;
+        return 100.0 * part / total;
+    }
+
+    /** Pas de swap du tout = 0 % libre (comme earlyoom) : seule la RAM compte alors. */
+    private static double swapFreePercent(long swapTotalKb, long swapFreeKb) {
+        if (swapTotalKb == 0) return 0;
+        return percent(swapFreeKb, swapTotalKb);
+    }
+
     private static long readOwnRssKb() throws IOException {
         for (String line : Files.readAllLines(Path.of("/proc/self/status"), StandardCharsets.UTF_8)) {
             if (line.startsWith("VmRSS:")) {
-                Matcher m = Pattern.compile("(\\d+)").matcher(line);
+                Matcher m = DIGITS.matcher(line);
                 if (m.find()) return Long.parseLong(m.group(1));
             }
         }
         return -1;
     }
 
-    private static double readSystemAvailablePercent() throws IOException {
-        long total = -1, available = -1;
-        for (String line : Files.readAllLines(Path.of("/proc/meminfo"), StandardCharsets.UTF_8)) {
-            if (line.startsWith("MemTotal:"))         total     = extractKb(line);
-            else if (line.startsWith("MemAvailable:")) available = extractKb(line);
+    /** {MemTotal, MemAvailable, SwapTotal, SwapFree} en kio, -1 si absent. */
+    static long[] parseMeminfo(String text) {
+        long[] r = {-1, -1, -1, -1};
+        for (String line : text.split("\n")) {
+            if (line.startsWith("MemTotal:"))          r[0] = extractKb(line);
+            else if (line.startsWith("MemAvailable:")) r[1] = extractKb(line);
+            else if (line.startsWith("SwapTotal:"))    r[2] = extractKb(line);
+            else if (line.startsWith("SwapFree:"))     r[3] = extractKb(line);
         }
-        if (total <= 0 || available < 0) return -1;
-        return 100.0 * available / total;
+        return r;
     }
 
+    private static final Pattern DIGITS = Pattern.compile("(\\d+)");
+
     private static long extractKb(String line) {
-        Matcher m = Pattern.compile("(\\d+)").matcher(line);
+        Matcher m = DIGITS.matcher(line);
         return m.find() ? Long.parseLong(m.group(1)) : -1;
     }
 

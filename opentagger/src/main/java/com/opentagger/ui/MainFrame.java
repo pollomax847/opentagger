@@ -2230,11 +2230,11 @@ public class MainFrame extends JFrame {
                 String line1 = I18n.t("Aucun fichier chargé");
                 String line2 = I18n.t("Ctrl+O ou glissez-déposer un dossier ici pour commencer");
                 Rectangle vis = getVisibleRect();
-                g2.setFont(getFont().deriveFont(Font.BOLD, 15f));
+                g2.setFont(UiFonts.derive(getFont(), Font.BOLD, 15f));
                 FontMetrics fm1 = g2.getFontMetrics();
                 int y = vis.y + vis.height / 2;
                 g2.drawString(line1, vis.x + (vis.width - fm1.stringWidth(line1)) / 2, y - 6);
-                g2.setFont(getFont().deriveFont(Font.PLAIN, 12f));
+                g2.setFont(UiFonts.derive(getFont(), Font.PLAIN, 12f));
                 FontMetrics fm2 = g2.getFontMetrics();
                 g2.drawString(line2, vis.x + (vis.width - fm2.stringWidth(line2)) / 2, y + fm2.getHeight());
                 g2.dispose();
@@ -2497,7 +2497,7 @@ public class MainFrame extends JFrame {
                 int mr = t.convertRowIndexToModel(row);
                 if (viewMode == ViewMode.GROUPED) {
                     boolean header = albumTreeModel.isHeaderRow(mr);
-                    c.setFont(c.getFont().deriveFont(header ? Font.BOLD : Font.PLAIN));
+                    c.setFont(UiFonts.derive(c.getFont(), header ? Font.BOLD : Font.PLAIN));
                     if (!sel) {
                         c.setBackground(header ? t.getBackground().darker()
                                 : rowBg(albumTreeModel.statusOfMemberRow(mr), row));
