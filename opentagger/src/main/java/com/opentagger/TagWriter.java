@@ -329,10 +329,27 @@ public class TagWriter {
             if (f.artist() != null)      tag.setField(FieldKey.ARTIST, f.artist());
             if (f.album() != null)       tag.setField(FieldKey.ALBUM, f.album());
             if (f.albumArtist() != null) tag.setField(FieldKey.ALBUM_ARTIST, f.albumArtist());
-            if (audio instanceof org.jaudiotagger.audio.mp3.MP3File mp3 && mp3.hasID3v1Tag() && mp3.getID3v2Tag() != null)
-                mp3.setID3v1Tag(new org.jaudiotagger.tag.id3.ID3v11Tag(mp3.getID3v2Tag()));
+            if (audio instanceof org.jaudiotagger.audio.mp3.MP3File mp3) refreshId3v1(mp3);
             audio.commit();
             if (savedTimestamp > 0) fichier.setLastModified(savedTimestamp);
+        }
+    }
+
+    /** Étiquette ID3v1 en fin de MP3 refaite d'après le v2, sinon l'ancienne identité y resterait. Un v2.3 écrit par un autre
+     *  outil avec des cadres réservés au v2.4 (TDRC, TDOR) fait échouer cette conversion dans jaudiotagger
+     *  (ClassCastException FrameBodyUnsupported → FrameBodyTDRC, vu le 2026-12-06 sur un fichier d'Ava Max) : le titre,
+     *  l'artiste et l'album sont alors recopiés un par un, le reste du v1 est gardé. */
+    static void refreshId3v1(org.jaudiotagger.audio.mp3.MP3File mp3) {
+        if (!mp3.hasID3v1Tag() || mp3.getID3v2Tag() == null) return;
+        try {
+            mp3.setID3v1Tag(new org.jaudiotagger.tag.id3.ID3v11Tag(mp3.getID3v2Tag()));
+        } catch (RuntimeException e) {
+            org.jaudiotagger.tag.id3.ID3v1Tag v1 = mp3.getID3v1Tag();
+            for (FieldKey k : List.of(FieldKey.TITLE, FieldKey.ARTIST, FieldKey.ALBUM)) {
+                String s = mp3.getID3v2Tag().getFirst(k);
+                if (s == null || s.isBlank()) continue;
+                try { v1.setField(k, s); } catch (Exception ignored) { }
+            }
         }
     }
 
@@ -416,8 +433,7 @@ public class TagWriter {
         if (!id.year.isBlank()) tag.setField(FieldKey.YEAR, id.year);
         if (!id.genre.isBlank()) tag.setField(FieldKey.GENRE, id.genre);
         // ID3v1 en fin de MP3 : refait d'après le v2, sinon l'ancienne identité y resterait.
-        if (audio instanceof org.jaudiotagger.audio.mp3.MP3File mp3 && mp3.hasID3v1Tag() && mp3.getID3v2Tag() != null)
-            mp3.setID3v1Tag(new org.jaudiotagger.tag.id3.ID3v11Tag(mp3.getID3v2Tag()));
+        if (audio instanceof org.jaudiotagger.audio.mp3.MP3File mp3) refreshId3v1(mp3);
         audio.commit();
         if (savedTimestamp > 0) fichier.setLastModified(savedTimestamp);
         return removed;

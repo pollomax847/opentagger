@@ -978,7 +978,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 String src = lastFindTagsSource.get();
                 boolean heard = MetadataCache.SOURCE_ACOUSTID.equals(src) || MetadataCache.SOURCE_SONGREC.equals(src);
                 int fileSec = entry.current.durationSec;
-                boolean sameLength = best.mbDurationSec > 0 && !FileEntry.isDurationMismatch(fileSec, best.mbDurationSec);
+                boolean sameLength = sameLongLength(fileSec, best.mbDurationSec);
                 if (!heard && !sameLength) {
                     entry.candidates = results;
                     entry.status = FileEntry.Status.SKIPPED;
@@ -1475,6 +1475,15 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     private static final java.util.regex.Pattern TRACK_VERSION = java.util.regex.Pattern.compile(
             "(?iU)[(\\[][^)\\]]*\\b(remix|rmx|edit|rework|bootleg|dub|vip|original mix|extended mix|club mix|radio mix)\\b[^)\\]]*[)\\]]"
             + "|\\s(feat\\.?|ft\\.)\\s");
+
+    /** Format long revérifié sans écoute : l'enregistrement MusicBrainz doit avoir la MÊME durée (à 5 % ou 30 s près), pas
+     *  seulement une durée « pas incohérente » ({@link FileEntry#isDurationMismatch} tolère +50 % : un fichier de 30 min y
+     *  passait pour un enregistrement de 20). Vus le 2026-12-06 : Urban Soundtracks 107:20 et 109:18, Dark Star 23:51,
+     *  tous à quelques secondes de leur fichier. */
+    static boolean sameLongLength(int fileSec, int mbSec) {
+        if (fileSec <= 0 || mbSec <= 0) return false;
+        return Math.abs(fileSec - mbSec) <= Math.max(30, mbSec * 0.05);
+    }
 
     /** Le titre désigne-t-il à lui seul UN morceau (une version de morceau), et pas un mix ? Un set de 53 min renommé
      *  « Alex Dias – Mococa (Fernando Tessis Remix) » par songrec-rename : MusicBrainz ne connaît pas ce remix, mais un

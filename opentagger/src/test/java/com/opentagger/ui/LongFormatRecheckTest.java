@@ -60,4 +60,13 @@ public class LongFormatRecheckTest {
         assertFalse(TaggingWorker.isEpisodeLabel("Funky Disco Mix Sessions Episode 16"));
         assertFalse(TaggingWorker.isEpisodeLabel("Saison des pluies"));
     }
+
+    @Test public void withoutListeningTheMusicBrainzLengthMustBeTheSame() {
+        assertTrue(TaggingWorker.sameLongLength(6442, 6440));            // Urban Soundtracks 107:20
+        assertTrue(TaggingWorker.sameLongLength(1380, 1431));            // Dark Star 23:51, fichier 23:00
+        assertTrue(TaggingWorker.sameLongLength(3000, 3000 + 150));      // 5 %
+        assertFalse(TaggingWorker.sameLongLength(1800, 1200));           // 30 min contre 20 : FileEntry l'acceptait
+        assertFalse(TaggingWorker.sameLongLength(1380, 1020));           // un autre soir de 17 min
+        assertFalse(TaggingWorker.sameLongLength(1380, 0));              // durée inconnue
+    }
 }

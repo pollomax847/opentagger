@@ -367,6 +367,7 @@ public class MusicBrainzClient {
         URL_STATS.computeIfAbsent(url, k -> new java.util.concurrent.atomic.LongAdder()).increment();
         lastHttpErrorStatus = 0;
         int delayMs = 1000;
+        int redirects = 0;
         for (int attempt = 0; attempt <= MAX_RETRIES; attempt++) {
             if (attempt > 0) {
                 System.out.println("  MB retry " + attempt + "/" + MAX_RETRIES + " dans " + (delayMs / 1000) + "s...");
@@ -407,12 +408,43 @@ public class MusicBrainzClient {
             int status = response.statusCode();
             if (status == 200) return response;
             if (status == 503 || status == 429) continue; // retry
+            // MBID fusionné : MusicBrainz renvoie un 301 vers le nouvel identifiant. Le miroir (codeshy) l'envoie vers une
+            // adresse en http://, que le client HTTP refuse de suivre depuis https — la recherche finissait en « MB HTTP 301 »
+            // (vu le 2026-12-06 : réparation de la casse, compléments, MBID déjà dans les tags). Suivi ici, en https, sur le
+            // même serveur seulement (l'en-tête d'authentification du miroir ne part jamais ailleurs).
+            if (status >= 301 && status <= 308 && redirects < 3) {
+                String next = sameHostRedirect(url, response.headers().firstValue("Location").orElse(null));
+                if (next != null) {
+                    url = next;
+                    redirects++;
+                    attempt--;
+                    continue;
+                }
+            }
             System.out.println("  MB HTTP " + status + " : " + url);
             lastHttpErrorStatus = status; // erreur définitive (voir son commentaire de champ)
             return null;
         }
         System.out.println("  MB : échec après " + MAX_RETRIES + " tentatives");
         return null;
+    }
+
+    /** Adresse à suivre pour une redirection de MusicBrainz, avec le protocole de la requête (https reste https), ou null
+     *  si elle mène vers un autre serveur ou un autre port. */
+    static String sameHostRedirect(String from, String location) {
+        if (location == null || location.isBlank()) return null;
+        try {
+            URI base = URI.create(from);
+            URI to = base.resolve(location.trim());
+            String scheme = to.getScheme();
+            if (to.getHost() == null || !to.getHost().equalsIgnoreCase(base.getHost())) return null;
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return null;
+            if (to.getPort() != base.getPort()) return null;
+            String next = base.getScheme() + to.toString().substring(scheme.length());
+            return next.equals(from) ? null : next;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     /**
