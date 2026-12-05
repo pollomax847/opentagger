@@ -84,4 +84,16 @@ public class TranscodeSafetyTest {
         org.junit.Assert.assertNull("un mp3 n'est pas sa propre source",
                 AudioTranscoder.earlierConversion(same, AudioTranscoder.Format.MP3));
     }
+
+    @Test
+    public void aConversionAppearsUnderItsNameOnlyOnceComplete() throws Exception {
+        Path dir = tmp.newFolder("part").toPath();
+        Path src = dir.resolve("Morceau.m4a");
+        org.junit.Assume.assumeTrue("ffmpeg absent", ffmpeg(src, 4));
+        Path out = new AudioTranscoder().transcode(src, AudioTranscoder.Format.MP3, 128, true);
+        org.junit.Assert.assertEquals(dir.resolve("Morceau.mp3"), out);
+        assertTrue(Files.size(out) > 0);
+        assertFalse("aucun « .part » laissé derrière", Files.exists(dir.resolve("Morceau.mp3.part")));
+        assertFalse("source supprimée une fois la conversion vérifiée", Files.exists(src));
+    }
 }

@@ -15,17 +15,19 @@ import java.util.concurrent.TimeUnit;
 public class AudioTranscoder {
 
     public enum Format {
-        MP3 ("mp3",  "mp3",  "libmp3lame", true),
-        FLAC("flac", "flac", "flac",        false),
-        AAC ("aac",  "m4a",  "aac",         true),
-        OGG ("ogg",  "ogg",  "libvorbis",   true),
-        OPUS("opus", "opus", "libopus",      true);
+        MP3 ("mp3",  "mp3",  "libmp3lame", true,  "mp3"),
+        FLAC("flac", "flac", "flac",        false, "flac"),
+        AAC ("aac",  "m4a",  "aac",         true,  "ipod"),
+        OGG ("ogg",  "ogg",  "libvorbis",   true,  "ogg"),
+        OPUS("opus", "opus", "libopus",      true,  "opus");
 
         public final String id, ext, codec;
         public final boolean hasBitrate;
+        /** Format de sortie ffmpeg (« -f ») : la conversion s'écrit d'abord sous un nom en « .part », sans extension audio. */
+        final String muxer;
 
-        Format(String id, String ext, String codec, boolean hasBitrate) {
-            this.id = id; this.ext = ext; this.codec = codec; this.hasBitrate = hasBitrate;
+        Format(String id, String ext, String codec, boolean hasBitrate, String muxer) {
+            this.id = id; this.ext = ext; this.codec = codec; this.hasBitrate = hasBitrate; this.muxer = muxer;
         }
 
         public static Format fromId(String id) {
@@ -149,7 +151,13 @@ public class AudioTranscoder {
         }
         cmd.add("-map_metadata"); cmd.add("0"); // conserver les tags existants
         if (!keepCover) cmd.add("-vn");          // sans pochette : pas de flux vidéo (évite erreurs AAC)
-        cmd.add(dest.toAbsolutePath().toString());
+        // Écrit sous « Titre.mp3.part », renommé en « Titre.mp3 » seulement une fois la conversion vérifiée. Avant (2026-12-05),
+        // ffmpeg écrivait directement le fichier final : un arrêt de l'appli en pleine conversion laissait un MP3 tronqué
+        // (vu en direct : « Fast Car » coupé à 2:01 sur 3:38, 3 670 016 octets) qui passait ensuite pour un vrai morceau, et la
+        // source était reconvertie à côté en « _1 ». Un « .part » n'est pas lu comme de l'audio par le scan.
+        Path part = dest.resolveSibling(dest.getFileName() + ".part");
+        cmd.add("-f"); cmd.add(format.muxer);
+        cmd.add(part.toAbsolutePath().toString());
 
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
@@ -166,11 +174,11 @@ public class AudioTranscoder {
         });
 
         boolean finished = p.waitFor(5, TimeUnit.MINUTES);
-        if (!finished) { p.destroyForcibly(); throw new IOException("Timeout ffmpeg"); }
+        if (!finished) { p.destroyForcibly(); Files.deleteIfExists(part); throw new IOException("Timeout ffmpeg"); }
         try { drain.join(2000); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
 
-        if (p.exitValue() != 0 || !Files.exists(dest) || Files.size(dest) == 0) {
-            Files.deleteIfExists(dest);
+        if (p.exitValue() != 0 || !Files.exists(part) || Files.size(part) == 0) {
+            Files.deleteIfExists(part);
             String tail = out.toString(java.nio.charset.StandardCharsets.UTF_8).strip();
             if (tail.length() > 400) tail = "…" + tail.substring(tail.length() - 400);
             throw new IOException("Transcodage échoué (code " + p.exitValue() + ") — " + tail);
@@ -179,12 +187,13 @@ public class AudioTranscoder {
         // ffmpeg peut finir « avec succès » sur une source partiellement illisible : il saute les paquets abîmés et écrit un fichier
         // plus court. Avant de supprimer la source, on compare les durées ; un écart signale une conversion incomplète, qu'on annule.
         int srcSec = AudioDuration.probeSeconds(source.toAbsolutePath().toString());
-        int dstSec = AudioDuration.probeSeconds(dest.toAbsolutePath().toString());
+        int dstSec = AudioDuration.probeSeconds(part.toAbsolutePath().toString());
         if (srcSec > 0 && dstSec >= 0 && !durationsMatch(srcSec, dstSec)) {
-            Files.deleteIfExists(dest);
+            Files.deleteIfExists(part);
             throw new IOException("Transcodage incomplet : " + dstSec + " s au lieu de " + srcSec
                     + " s (flux source abîmé) — source conservée");
         }
+        Files.move(part, dest, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         // Durée de la source inconnue : on ne peut pas prouver que la conversion est complète, donc on ne supprime rien.
         if (deleteSource && srcSec > 0) Files.deleteIfExists(source);
 
