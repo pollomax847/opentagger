@@ -198,4 +198,46 @@ public class MatchScorerTest {
         assertEquals("orig", t.releaseMbid);
         assertFalse(t.album.isBlank());
     }
+
+    // ── Cas réels du 2026-12-05 (recherche tolérante : mauvais morceaux notés 70 à 100) ─────────────────
+
+    private static double id(String qTitle, String qArtist, String title, String artist) {
+        return MatchScorer.identity(qTitle, qArtist, title, artist);
+    }
+
+    @Test public void aSharedVersionTagDoesNotMakeTwoSongsAlike() {
+        assertTrue(id("Wonderwall (Workout Version 148 BPM)", "Power Music Workout", "Gabriela (Workout Version 148 BPM)", "Power Music Workout") < 0.6);
+        assertTrue(id("Tarantino (Workout Version 152 BPM)", "Power Music Workout", "Confessions (Workout Version 142 BPM)", "Power Music Workout") < 0.6);
+        assertTrue(MatchScorer.titleScore("Wonderwall (Workout Version 148 BPM)", "Gabriela (Workout Version 148 BPM)") < 0.8);
+    }
+
+    @Test public void anotherVersionOfTheSameSongIsNotAccepted() {
+        assertTrue("remix ≠ karaoké", id("My Only Wish (This Year) (Way 2 Nice Remix)", "Britney Spears", "My Only Wish (This Year) (karaoke)", "Britney Spears") < 0.9);
+        assertTrue("remix ≠ original", id("My Only Wish (This Year) (Way 2 Nice Remix)", "Britney Spears", "My Only Wish (This Year)", "Britney Spears") < 0.9);
+        assertTrue("a cappella ≠ instrumental", id("My Only Wish (This Year) (A cappella)", "Britney Spears", "My Only Wish (This Year) (instrumental)", "Britney Spears") < 0.9);
+        assertTrue("153 BPM ≠ 128 BPM", id("Your Love (Workout Version 153 BPM)", "Power Music Workout", "Your Love (9PM) (Workout version 128 BPM)", "Power Music Workout") < 0.9);
+        assertTrue("studio ≠ live", MatchScorer.identityArtistGiven("Wonderwall", "Wonderwall (live)") < 0.9);
+    }
+
+    @Test public void aCommonTitleByAnotherArtistIsNotTheSong() {
+        assertTrue(id("Light", "Jake and the colors", "Light", "Laughing Colors") < 0.8);
+    }
+
+    @Test public void theSameSongStaysAtTheTop() {
+        assertTrue(id("Champagne Supernoova", "Oassis", "Champagne Supernova", "Oasis") >= 0.9);
+        assertEquals(1.0, id("Titanium (feat. Sia)", "David Guetta", "Titanium", "David Guetta"), 1e-9);
+        assertEquals("« Live » dans le titre n'est pas une version live", 1.0, id("Live Forever", "Oasis", "Live Forever", "Oasis"), 1e-9);
+        assertEquals(1.0, id("Wonderwall", "Oasis", "Wonderwall (Remastered)", "Oasis"), 1e-9);
+        assertEquals(1.0, id("One Last Time (luke Shay Remix)", "Ariana Grande", "One Last Time (Luke Shay remix)", "Ariana Grande"), 1e-9);
+        assertEquals(1.0, id("Heaven Takes You Home", "Swedish House Mafia", "Heaven Takes You Home", "Swedish House Mafia & Connie Constance"), 1e-9);
+        assertTrue("deux versions d'un même morceau restent « le même morceau » pour AcoustID",
+                MatchScorer.titleScore("Wonderwall (live)", "Wonderwall") >= 0.8);
+    }
+
+    @Test public void versionMarkersAreReadOnlyInTheVersionPart() {
+        assertTrue(MatchScorer.versionMarkers("Live Forever").isEmpty());
+        assertEquals(java.util.Set.of("live"), MatchScorer.versionMarkers("Song - Live at Wembley"));
+        assertEquals(java.util.Set.of("acapella"), MatchScorer.versionMarkers("Song (A cappella)"));
+        assertEquals(java.util.Set.of("karaoke"), MatchScorer.versionMarkers("Song [Karaoké Version]"));
+    }
 }

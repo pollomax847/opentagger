@@ -97,9 +97,71 @@ public final class MatchScorer {
         return TrackMatcher.titleSimilarity(na, nb);
     }
 
-    /** Même morceau ? Le titre principal suffit (« Titanium (feat. Sia) » = « Titanium ») : sert à ACCEPTER un candidat. */
+    /**
+     * Même morceau ? Le titre principal suffit (« Titanium (feat. Sia) » = « Titanium ») : sert à ACCEPTER un candidat.
+     * Le titre complet ne peut pas, à lui seul, faire passer un titre principal différent (vu en direct le 2026-12-05 :
+     * « Wonderwall (Workout Version 148 BPM) » et « Gabriela (Workout Version 148 BPM) » se ressemblaient à 83 % par leur
+     * seule mention de version) : il ne dépasse la ressemblance des titres principaux que de {@value #FULL_TITLE_MARGIN}.
+     */
     public static double titleScore(String fileTitle, String candTitle) {
-        return Math.max(sim(fileTitle, candTitle), sim(coreTitle(fileTitle), coreTitle(candTitle)));
+        double core = sim(coreTitle(fileTitle), coreTitle(candTitle));
+        return Math.max(core, Math.min(sim(fileTitle, candTitle), core + FULL_TITLE_MARGIN));
+    }
+
+    static final double FULL_TITLE_MARGIN = 0.1;
+
+    // ── Versions ──────────────────────────────────────────────────────────────────────────────────
+
+    /** Mentions qui désignent un AUTRE enregistrement du même morceau, cherchées seulement entre parenthèses/crochets
+     *  ou après « - » : « Live Forever » n'est pas une version live. */
+    private static final Pattern VERSION_MARKER = Pattern.compile(
+            "(?iU)\\b(karaok[eé]|instrumental|a ?cap+el+a|live|en direct|acoustic|acoustique|unplugged|demo|remix|rmx|"
+            + "slowed|sped up|nightcore|workout|cover|reprise)\\b");
+    private static final Pattern BPM = Pattern.compile("(?i)\\b(\\d{2,3})\\s*bpm\\b");
+
+    /** Ce qui, dans un titre, précise la version : parenthèses, crochets et « - … » final. */
+    static String qualifiers(String t) {
+        if (t == null) return "";
+        StringBuilder sb = new StringBuilder();
+        java.util.regex.Matcher m = BRACKETS.matcher(t);
+        while (m.find()) sb.append(' ').append(m.group());
+        java.util.regex.Matcher d = DASH_TAIL.matcher(BRACKETS.matcher(t).replaceAll(" "));
+        if (d.find()) sb.append(' ').append(d.group());
+        return sb.toString().trim();
+    }
+
+    static java.util.Set<String> versionMarkers(String t) {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        java.util.regex.Matcher m = VERSION_MARKER.matcher(qualifiers(t));
+        while (m.find()) {
+            String w = m.group(1).toLowerCase(java.util.Locale.ROOT);
+            if (w.startsWith("karaok")) w = "karaoke";
+            else if (w.equals("rmx")) w = "remix";
+            else if (w.equals("en direct")) w = "live";
+            else if (w.equals("acoustique")) w = "acoustic";
+            else if (w.contains("cap")) w = "acapella";
+            out.add(w);
+        }
+        return out;
+    }
+
+    static final double VERSION_CONFLICT = 0.75;
+
+    /**
+     * 1 si les deux titres désignent la même version ; {@value #VERSION_CONFLICT} si l'un est une version que l'autre
+     * n'est pas (karaoké, live, remix, autre tempo…). Vu en direct le 2026-12-05 : « My Only Wish (This Year)
+     * (Way 2 Nice Remix) » acceptée à 100 comme le karaoké, « Your Love (Workout Version 153 BPM) » comme la version
+     * à 128 BPM — même titre principal, autre enregistrement.
+     */
+    public static double versionAgreement(String a, String b) {
+        java.util.Set<String> ma = versionMarkers(a), mb = versionMarkers(b);
+        if (!ma.equals(mb)) return VERSION_CONFLICT;
+        java.util.regex.Matcher ba = BPM.matcher(qualifiers(a)), bb = BPM.matcher(qualifiers(b));
+        if (ba.find() && bb.find() && Math.abs(Integer.parseInt(ba.group(1)) - Integer.parseInt(bb.group(1))) > 2)
+            return VERSION_CONFLICT;
+        // Deux remixes : celui de qui ? (« (Way 2 Nice Remix) » n'est pas « (Calvertron Remix) »)
+        if (ma.contains("remix") && sim(qualifiers(a), qualifiers(b)) < 0.5) return VERSION_CONFLICT;
+        return 1;
     }
 
     /** Pour CLASSER les versions d'un même morceau : le titre complet (« (live) », « (radio edit) ») passe devant. */
@@ -174,15 +236,28 @@ public final class MatchScorer {
     /** Le candidat est-il le morceau cherché (titre et artiste seulement) ? Sert de note d'acceptation, 0..1. */
     public static double identity(String queryTitle, String queryArtist, String title, String artist) {
         List<double[]> parts = new ArrayList<>(2);
-        if (queryTitle != null && !queryTitle.isBlank()) parts.add(new double[]{ titleScore(queryTitle, title), W_TITLE });
-        if (queryArtist != null && !queryArtist.isBlank()) parts.add(new double[]{ artistScore(queryArtist, artist), W_ARTIST });
-        return TrackMatcher.linearCombination(parts);
+        boolean hasTitle = queryTitle != null && !queryTitle.isBlank();
+        if (hasTitle) parts.add(new double[]{ titleScore(queryTitle, title), W_TITLE });
+        double artistSim = 1;
+        if (queryArtist != null && !queryArtist.isBlank()) {
+            artistSim = artistScore(queryArtist, artist);
+            parts.add(new double[]{ artistSim, W_ARTIST });
+        }
+        double v = TrackMatcher.linearCombination(parts);
+        // Un titre courant (« Light ») chez un autre artiste ne doit pas passer pour le morceau cherché (vu en direct le
+        // 2026-12-05 : « Jake and the colors – Light » noté 86 pour « Laughing Colors – Light »).
+        v *= Math.min(1, ARTIST_FLOOR + artistSim);
+        return hasTitle ? v * versionAgreement(queryTitle, title) : v;
     }
+
+    /** En dessous de 1 − ARTIST_FLOOR de ressemblance d'artiste, la note baisse d'autant. */
+    static final double ARTIST_FLOOR = 0.3;
 
     /** Comme {@link #identity}, quand l'artiste est déjà garanti par la recherche elle-même (recherche exacte). */
     public static double identityArtistGiven(String queryTitle, String title) {
         if (queryTitle == null || queryTitle.isBlank()) return 1;
-        return TrackMatcher.linearCombination(List.of(new double[]{ titleScore(queryTitle, title), W_TITLE }, new double[]{ 1, W_ARTIST }));
+        return TrackMatcher.linearCombination(List.of(new double[]{ titleScore(queryTitle, title), W_TITLE }, new double[]{ 1, W_ARTIST }))
+                * versionAgreement(queryTitle, title);
     }
 
     /**
