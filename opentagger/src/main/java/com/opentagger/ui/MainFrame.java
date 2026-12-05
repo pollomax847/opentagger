@@ -304,10 +304,22 @@ public class MainFrame extends JFrame {
      *  soir (plusieurs Go de croissance sur quelques tentatives d'import). */
     public java.util.Map<String, MetadataCache.ScanCacheEntry> acquireScanCacheMap(MetadataCache cache) {
         synchronized (scanCacheMapLock) {
-            if (sharedScanCacheMap == null) sharedScanCacheMap = cache.loadScanCacheMap();
             scanCacheMapRefCount++;
+            if (sharedScanCacheMap == null) {
+                java.util.Map<String, MetadataCache.ScanCacheEntry> loaded = cache.loadScanCacheMap();
+                // Lecture interrompue : ne pas partager une table vide ou partielle (vu en direct le 2026-12-05 : 0 entrée
+                // en mémoire pour 552 562 en base, les 12 scans de démarrage relisaient chaque fichier sur le disque).
+                if (loaded == null) return com.opentagger.PathIdentity.newPathMap();
+                sharedScanCacheMap = loaded;
+            }
             return sharedScanCacheMap;
         }
+    }
+
+    private static void awaitQuietly(java.util.concurrent.Future<?> f) {
+        try { f.get(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        catch (Exception ignored) {}
     }
 
     public void releaseScanCacheMap() {
@@ -4768,9 +4780,15 @@ public class MainFrame extends JFrame {
                 // y écrire (putScanCache) — ne fermer qu'une fois certain que tagConsumer a fini
                 // de drainer (boucle complète, jamais annulée). Sur annulation, la connexion est
                 // laissée ouverte plutôt que risquer une fermeture concurrente avec une tâche en cours.
+                // Le chargement du cache (cacheDataFuture) tourne sur un autre thread et peut encore être en cours : un dossier
+                // vide ou absent finit son parcours en un instant. Le fermer avant ce chargement le faisait échouer, et la
+                // table du scan_cache, vide, était alors partagée avec TOUS les scans : chaque fichier relu sur le disque.
+                awaitQuietly(cacheDataFuture);
                 if (fullyDrained) cache.close();
                 return new int[]{ submitted.get(), tagged.get() };
                 } finally {
+                    // Libérer seulement après l'acquisition (faite par cacheDataFuture), sinon le compteur se décale.
+                    awaitQuietly(cacheDataFuture);
                     releaseScanCacheMap();
                 }
             }

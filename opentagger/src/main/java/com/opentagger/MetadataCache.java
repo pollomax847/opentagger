@@ -744,6 +744,8 @@ public class MetadataCache implements AutoCloseable {
      * Charge tout scan_cache en mémoire en un seul aller-retour (path → mtime/size/TagInfo),
      * pour éviter N requêtes SQL individuelles pendant le scan d'une bibliothèque de 100k+
      * fichiers — même principe que loadFileHistoryMap()/loadTaggingHistoryMap().
+     * {@code null} si la lecture a échoué (connexion fermée en cours de route…) : une table vide ou partielle ne doit pas
+     * passer pour le cache.
      */
     public synchronized java.util.Map<String, ScanCacheEntry> loadScanCacheMap() {
         java.util.Map<String, ScanCacheEntry> map = PathIdentity.newPathMap();
@@ -756,7 +758,10 @@ public class MetadataCache implements AutoCloseable {
                     map.put(rs.getString(1), new ScanCacheEntry(rs.getLong(2), rs.getLong(3), ti));
                 } catch (Exception ignored) {}
             }
-        } catch (Exception e) { LOG.warning("loadScanCacheMap: " + e.getMessage()); }
+        } catch (Exception e) {
+            LOG.warning("loadScanCacheMap: " + e.getMessage());
+            return null;
+        }
         return map;
     }
 
