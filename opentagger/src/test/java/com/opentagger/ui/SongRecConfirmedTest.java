@@ -47,4 +47,19 @@ public class SongRecConfirmedTest {
         assertTrue(TaggingWorker.songRecConfirmedByFile("", "", "Akvarium", "Иван и Данило",
                 "Akvarium & Lee \"Scratch\" Perry", "Иван и Данило"));
     }
+
+    // ── Seconde écoute quand AcoustID contredit le fichier (2026-12-05, cas réels de l'aperçu) ──────────
+
+    @Test public void shazamSidingWithTheFileNameAgainstAcoustIdIsCaught() {
+        // AcoustID : « Bombay 1 – Bright New Day » ; Shazam et le nom : Bright – Doing Things.
+        String[] fn = TaggingWorker.parseFilename(new File("01 BRIGHT - Doing Things_1.mp3"));
+        assertTrue(TaggingWorker.contradictsInput(fn[0], fn[1], "Sferro", "BRIGHT - Doing Things", "Bombay 1", "Bright New Day"));
+        assertTrue(TaggingWorker.songRecConfirmedByFile(fn[0], fn[1], "Sferro", "BRIGHT - Doing Things", "Bright", "Doing Things"));
+    }
+
+    @Test public void shazamHearingTheFingerprintsSongKeepsAcoustId() {
+        // Fichier mal nommé : Shazam entend le même morceau qu'AcoustID, pas celui du nom.
+        String[] fn = TaggingWorker.parseFilename(new File("Amanecí contigo (2004).mp3"));
+        assertFalse(TaggingWorker.songRecConfirmedByFile(fn[0], fn[1], "", "", "Gérald de Palmas", "Elle danse seule"));
+    }
 }

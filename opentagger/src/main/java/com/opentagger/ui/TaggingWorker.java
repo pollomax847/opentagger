@@ -948,16 +948,36 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // n'ont aucun rapport avec le nom de fichier ni les tags : faux positif possible (constaté :
             // « Drake – Summer Sixteen » (484 s) → « T. Rex – Summer Deep »). Pas rejeté (l'empreinte peut
             // avoir raison contre un tag faux) mais jamais auto-enregistré : revue manuelle.
-            if (MetadataCache.SOURCE_ACOUSTID.equals(lastFindTagsSource.get()) && best.mbDurationSec <= 0) {
+            if (MetadataCache.SOURCE_ACOUSTID.equals(lastFindTagsSource.get())) {
                 String[] fn = parseFilename(fichier);
                 if (contradictsInput(fn[0], fn[1], entry.current.artist, entry.current.title,
                         best.artist, best.title)) {
-                    skipForManualReview(entry, results, com.opentagger.model.SkipReason.LOW_SCORE,
-                            I18n.t("AcoustID contredit le nom de fichier et les tags (« %s – %s ») — à vérifier",
-                                    best.artist, best.title) + videoHintIfAny(fichier),
-                            I18n.t("  ⚠ AcoustID \"%s – %s\" sans rapport avec le fichier — SKIPPED, revue manuelle",
-                                    best.artist, best.title));
-                    return;
+                    if (best.mbDurationSec <= 0) {
+                        skipForManualReview(entry, results, com.opentagger.model.SkipReason.LOW_SCORE,
+                                I18n.t("AcoustID contredit le nom de fichier et les tags (« %s – %s ») — à vérifier",
+                                        best.artist, best.title) + videoHintIfAny(fichier),
+                                I18n.t("  ⚠ AcoustID \"%s – %s\" sans rapport avec le fichier — SKIPPED, revue manuelle",
+                                        best.artist, best.title));
+                        return;
+                    }
+                    // Seconde écoute (2026-12-05) : une empreinte forte passe sans comparaison (acoustIdResultPlausible), or le lien
+                    // AcoustID → MusicBrainz est fourni par les utilisateurs et peut être faux. Vu en direct : « 01 BRIGHT - Doing
+                    // Things.mp3 » donné « Bombay 1 – Bright New Day » (1,00, 240 s contre 227 s) alors que Shazam entend « Bright –
+                    // Doing Things », comme le nom du fichier. Quand l'empreinte contredit le fichier, Shazam départage : s'il
+                    // confirme le fichier, deux signaux indépendants contre un → revue manuelle, fichier laissé en place. S'il
+                    // entend le morceau d'AcoustID (le cas des fichiers mal nommés, le plus courant), autre chose ou rien, on garde
+                    // AcoustID comme avant.
+                    TagInfo sr = shazamSecondOpinion(fichier);
+                    if (sr != null && songRecConfirmedByFile(fn[0], fn[1], entry.current.artist, entry.current.title,
+                            sr.artist, sr.title)) {
+                        skipForManualReview(entry, results, com.opentagger.model.SkipReason.LOW_SCORE,
+                                I18n.t("AcoustID dit « %s – %s », Shazam et le nom du fichier disent « %s – %s » — à vérifier",
+                                        best.artist, best.title, sr.artist, sr.title),
+                                I18n.t("  ⚠ AcoustID \"%s – %s\" contredit par Shazam (\"%s – %s\") et le nom du fichier — SKIPPED, revue manuelle",
+                                        best.artist, best.title, sr.artist, sr.title));
+                        entry.keepInPlaceIfSkipped = true;   // un désaccord à trancher, pas un fichier « sans correspondance »
+                        return;
+                    }
                 }
             }
 
@@ -2891,6 +2911,25 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     /** Étape "SongRec" de la cascade findTags() — extraite (2026-09-02), même raison/mêmes
      *  garanties que {@link #tryAcoustId}. Corps inchangé par rapport à avant cette extraction.
      *  @return le résultat si résolu, {@code null} sinon (poursuivre la cascade). */
+    /** Ce que Shazam entend dans le fichier (artiste et titre seuls), ou null : SongRec absent, rien reconnu, limité. */
+    private TagInfo shazamSecondOpinion(File fichier) {
+        if (!SongRecClient.isAvailable()) return null;
+        try {
+            NowTagging.stage(NowTagging.Stage.SHAZAM);
+            TagInfo sr = songRec.recognize(fichier);
+            if (sr == null || sr.artist.isBlank() || sr.title.isBlank()) {
+                log(I18n.t("  seconde écoute Shazam : rien%s", SongRecClient.lastFailureReason() != null
+                        ? " (" + SongRecClient.lastFailureReason() + ")" : ""));
+                return null;
+            }
+            log(I18n.t("  seconde écoute Shazam → %s – %s", sr.artist, sr.title));
+            return sr;
+        } catch (Exception e) {
+            log(I18n.t("  seconde écoute Shazam WARN: %s", e.getMessage()));
+            return null;
+        }
+    }
+
     private List<TagInfo> trySongRec(File fichier, TagInfo existingTags, MusicBrainzClient mb,
                                       LastFmClient lastFm, MetadataCache cache) {
         if (!SongRecClient.isAvailable()) return null;
