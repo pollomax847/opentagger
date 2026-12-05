@@ -194,6 +194,7 @@ public class MainFrame extends JFrame {
     }
     private final java.util.Map<ProgressSlot, JProgressBar> progressBars = new java.util.EnumMap<>(ProgressSlot.class);
     private JPanel progressPanel;
+    private NowTaggingCard nowTaggingCard;
     private long          runStartMillis;
 
     // ── Journal (persiste les résultats par fichier pendant/après un run) ────
@@ -2321,7 +2322,7 @@ public class MainFrame extends JFrame {
                 if (row < 0 || row >= coverFlowTrackEntries.size()) return;
                 FileEntry entry = coverFlowTrackEntries.get(row);
                 setViewMode(ViewMode.FLAT);
-                followProcessing(entry);
+                revealInTable(entry);
             }
         });
 
@@ -2901,7 +2902,7 @@ public class MainFrame extends JFrame {
         headerMenu.add(miTagAlbum); headerMenu.add(miRevealAlbum);
 
         table.addMouseListener(new MouseAdapter() {
-            @Override public void mousePressed(MouseEvent e)  { lastManualTableClickMs = System.currentTimeMillis(); maybeShow(e); }
+            @Override public void mousePressed(MouseEvent e)  { maybeShow(e); }
             @Override public void mouseReleased(MouseEvent e) { maybeShow(e); }
 
             // Plier/déplier CE groupe précis en cliquant dessus — pas seulement via "Tout
@@ -3094,12 +3095,15 @@ public class MainFrame extends JFrame {
         // passent donc à LEFT_ALIGNMENT + largeur maximale illimitée : chacun occupe toute la
         // largeur, et ceux qui doivent PARAÎTRE centrés (pochette, message d'accueil) le restent via
         // leur propre centrage interne.
-        for (JComponent c : new JComponent[]{coverSection, lblFilePath, accentLine, metaTitle}) {
+        // Carte « En cours » (2026-12-05) : en tête de colonne, visible seulement pendant une tâche.
+        nowTaggingCard = new NowTaggingCard(this::activeTaskLines);
+        for (JComponent c : new JComponent[]{nowTaggingCard, coverSection, lblFilePath, accentLine, metaTitle}) {
             c.setAlignmentX(Component.LEFT_ALIGNMENT);
         }
         coverSection.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         lblFilePath.setMaximumSize(new Dimension(Integer.MAX_VALUE, lblFilePath.getPreferredSize().height));
         lblFilePath.setHorizontalAlignment(SwingConstants.CENTER);
+        header.add(nowTaggingCard);
         header.add(coverSection);
         header.add(lblFilePath);
         header.add(Box.createVerticalStrut(6));
@@ -3125,32 +3129,12 @@ public class MainFrame extends JFrame {
     }
 
     /**
-     * Fait suivre visuellement la table (scroll + sélection) au fichier en cours de traitement
-     * pendant un run — sans ça, l'UI restait statique pendant tout un taguage, notamment pour les
-     * fichiers tagués via l'album-first pass qui ne passent jamais par le statut PROCESSING (donc
-     * ne déclenchaient jamais l'ancien scroll, qui n'était de toute façon jamais couplé à une
-     * sélection : le panneau de détail ne suivait donc jamais rien, même sur le chemin normal).
-     * setRowSelectionInterval déclenche le ListSelectionListener existant → refreshDetail()
-     * automatiquement, mais un appel explicite ici documente l'intention et reste sans risque
-     * (idempotent).
+     * Montre ce fichier dans le tableau (défilement + sélection) — seulement à la demande de l'utilisateur (double-clic dans
+     * le journal ou dans la liste Cover Flow). Le tableau suivait autrefois tout seul le fichier traité pendant un taguage ;
+     * retiré le 2026-12-05 à la demande de l'utilisateur (le tableau qui sautait et la pochette qui changeait sans arrêt), la
+     * carte « En cours » de la colonne de droite montre désormais l'avancement sans toucher au tableau.
      */
-    // Horodatage du dernier clic MANUEL de l'utilisateur dans le tableau — voir son usage dans
-    // followProcessing() juste en dessous. Mis à jour par un mousePressed dédié (jamais déclenché
-    // par un setRowSelectionInterval() programmatique, qui ne génère aucun événement souris réel).
-    private volatile long lastManualTableClickMs = 0;
-    // Fenêtre pendant laquelle le suivi automatique se met en pause après un clic manuel — retour
-    // utilisateur (2026-09-13) : suivre parcourait/resélectionnait sans arrêt PENDANT qu'il essayait
-    // de cliquer une ligne précise en direct (un run de 40000+ fichiers en cours), rendant impossible
-    // toute navigation manuelle dans le tableau tant qu'un taguage tournait. Le suivi reste utile
-    // pour la surveillance sans surveillance active (retour visuel qu'on avance) — seul le CONFLIT
-    // avec une interaction manuelle récente est corrigé ici, pas le mécanisme lui-même.
-    private static final long FOLLOW_PAUSE_AFTER_CLICK_MS = 60_000;
-
-    private void followProcessing(FileEntry entry) {
-        // Case « Garder le panneau Journal synchronisé… » (Préférences → Renommage) : elle était enregistrée mais jamais lue, le suivi
-        // (qui reselectionne la ligne en cours à chaque fichier traité) restait donc imposé.
-        if (!Config.get().bool("rename.follow_log", true)) return;
-        if (System.currentTimeMillis() - lastManualTableClickMs < FOLLOW_PAUSE_AFTER_CLICK_MS) return;
+    private void revealInTable(FileEntry entry) {
         int viewRow;
         if (viewMode == ViewMode.GROUPED) {
             // Ligne de son groupe si déplié, sinon la ligne d'en-tête du groupe — jamais forcé
@@ -3709,6 +3693,17 @@ public class MainFrame extends JFrame {
         for (ProgressSlot slot : ProgressSlot.values()) endProgress(slot);
     }
 
+    /** Une ligne par tâche en cours (« Taguage · 604 / 28 588 · ~3 min restantes ») pour la carte « En cours ». Les barres ne
+     *  sont plus affichées : chaque tâche continue de tenir la sienne à jour, la carte en reprend le texte. */
+    private List<String> activeTaskLines() {
+        List<String> lines = new ArrayList<>();
+        for (ProgressSlot slot : ProgressSlot.values()) {
+            JProgressBar bar = progressBars.get(slot);
+            if (bar != null && bar.isVisible()) lines.add(bar.getString());
+        }
+        return lines;
+    }
+
     private JPanel buildStatusBar() {
         lblStatus = new JLabel(I18n.t(" Prêt"));
 
@@ -3757,7 +3752,8 @@ public class MainFrame extends JFrame {
         eastPanel.setOpaque(false);
         eastPanel.add(lblLibrarySize);
         eastPanel.add(lblMemory);
-        eastPanel.add(progressPanel);
+        // Barres de progression retirées de la barre d'état (2026-12-05, demande de l'utilisateur) : elles restent tenues à
+        // jour par chaque tâche, mais c'est la carte « En cours » (colonne de droite) qui en affiche le texte, sans barre.
 
         JPanel bar = new JPanel(new BorderLayout(8, 0));
         bar.setBorder(new CompoundBorder(
@@ -3859,7 +3855,7 @@ public class MainFrame extends JFrame {
                 int idx = logList.locationToIndex(e.getPoint());
                 if (idx < 0) return;
                 LogEntry le = logModel.getElementAt(idx);
-                if (le.file() != null) followProcessing(le.file());
+                if (le.file() != null) revealInTable(le.file());
             }
         });
         // Ctrl+C : copier les lignes sélectionnées — JList ne le fait pas nativement (contrairement
@@ -4995,7 +4991,6 @@ public class MainFrame extends JFrame {
             entry -> {
                 tableModel.update(entry);
                 table.repaint();
-                followProcessing(entry);
                 if (entry.status != FileEntry.Status.PROCESSING) appendLog(entry);
                 // Throttle : rafraîchir les chips au plus toutes les 300ms
                 long now = System.currentTimeMillis();
@@ -5208,6 +5203,7 @@ public class MainFrame extends JFrame {
      */
     private void stopAll() {
         WorkerHub.get().cancelAll();
+        NowTagging.clear();   // la carte « En cours » se vide tout de suite, sans attendre la fin des fils annulés
 
         // Reset immédiat sur l'EDT — même si le thread tourne encore en arrière-plan.
         // allEntries() : un fichier PROCESSING masqué par un filtre actif restait sinon bloqué
@@ -5346,7 +5342,6 @@ public class MainFrame extends JFrame {
             msg -> SwingUtilities.invokeLater(() -> setStatus(msg)),
             entry -> SwingUtilities.invokeLater(() -> {
                 tableModel.update(entry);
-                followProcessing(entry);
                 appendLog(entry);
                 refreshStats();
                 // Vrais doublons écartés sans outil manuel (voir AutoDedup, 2026-09-26).
@@ -6496,7 +6491,6 @@ public class MainFrame extends JFrame {
             entry -> {
                 tableModel.update(entry);
                 table.repaint();
-                followProcessing(entry);
                 if (entry.status != FileEntry.Status.PROCESSING) appendLog(entry);
             },
             // Même correctif que continueStartTagging() (voir son commentaire, 2026-08-15) : mise à
@@ -6660,7 +6654,6 @@ public class MainFrame extends JFrame {
             msg -> SwingUtilities.invokeLater(() -> setStatus(msg)),
             entry -> SwingUtilities.invokeLater(() -> {
                 tableModel.update(entry);
-                followProcessing(entry);
                 appendLog(entry);
                 refreshStats();
             }),
@@ -8717,8 +8710,13 @@ public class MainFrame extends JFrame {
     }
 
     void setStatus(String msg) {
+        // « [604/28588] fichier — étape » à chaque fichier : la carte « En cours » le montre déjà, et ce texte qui défilait
+        // sans arrêt en bas de la fenêtre ne plaisait plus (2026-12-05). Les messages ponctuels restent affichés.
+        if (msg != null && PER_FILE_PROGRESS.matcher(msg).lookingAt()) return;
         SwingUtilities.invokeLater(() -> lblStatus.setText("  " + msg));
     }
+
+    static final java.util.regex.Pattern PER_FILE_PROGRESS = java.util.regex.Pattern.compile("\\s*\\[\\d+/\\d+\\]\\s");
 
     private void showError(String msg) {
         // writeTagsSafe() (donc showError indirectement) est désormais aussi appelé depuis le

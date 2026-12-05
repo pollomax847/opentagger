@@ -457,11 +457,14 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // classe) sérialisait tout le monde au moindre accès au cache, réduisant le
         // parallélisme réel à peu de chose près à du séquentiel sur une grosse bibliothèque
         // (trouvé en direct via jstack, plusieurs threads BLOCKED sur le même moniteur).
+        NowTagging.begin(entry);   // carte « En cours » (colonne de droite)
         try (MetadataCache taskCache = new MetadataCache()) {
             // Un seul client MusicBrainz pour le fichier, partagé avec AcoustID : l'indice d'album et les faits du fichier
             // (findTags) servent aussi au choix de la parution d'une piste reconnue par empreinte (2026-12-05).
             MusicBrainzClient taskMb = new MusicBrainzClient();
             processEntry(entry, step, taskMb, new AcoustIdClient(taskMb), new LastFmClient(), taskCache);
+        } finally {
+            NowTagging.end(entry);
         }
 
         // Si annulé pendant processEntry, remettre l'entrée en attente
@@ -653,6 +656,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                             log(I18n.t("  transcodage ignoré : ce fichier a déjà échoué (flux abîmé) et n'a pas changé"));
                         } else {
                             step.accept(I18n.t("transcodage → %s…", fmt.id.toUpperCase()));
+                            NowTagging.stage(NowTagging.Stage.CONVERSION);
                             try {
                                 java.nio.file.Path transcoded = new com.opentagger.AudioTranscoder()
                                     .transcode(srcPath, fmt, Config.get().transcodeBitrate(), Config.get().transcodeDeleteSource());
@@ -720,6 +724,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             }
 
             log(I18n.t("  findTags..."));
+            NowTagging.stage(NowTagging.Stage.IDENTIFICATION);
             final boolean forcedRun = entry.forceReidentify;
             List<TagInfo> results = findTags(fichier, searchTags, entry.forceReidentify, entry.bandcampOnly, mb, acoustId, lastFm, cache, groupKey);
             entry.forceReidentify = false;
@@ -1080,6 +1085,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // toujours les releases — ex. remixes, singles sans release dédiée dans MB)
             if ((best.album.isBlank() || best.year.isBlank()) && !best.recordingMbid.isBlank()) {
                 step.accept(I18n.t("enrichissement MusicBrainz…"));
+                NowTagging.stage(NowTagging.Stage.DETAILS);
                 try {
                     String lookupCached = cache.getLookup(best.recordingMbid);
                     TagInfo full = (lookupCached != null)
@@ -1226,6 +1232,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             taggerScript.apply(best);
 
             step.accept(I18n.t("genres…"));
+            NowTagging.stage(NowTagging.Stage.GENRES);
             log(I18n.t("  genres..."));
             TagEnrichment.enrichGenre(best, discogs, lastFm, cache);
             TagEnrichment.enrichClassicalWork(best, mb, cache);
@@ -1241,6 +1248,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
 
             if (bpmEnabled && best.bpm.isBlank()) {
                 step.accept(I18n.t("BPM…"));
+                NowTagging.stage(NowTagging.Stage.BPM);
                 log(I18n.t("  BPM..."));
                 int bpm = bpmDet.detect(fichier.getAbsolutePath());
                 if (bpm > 0) best.bpm = String.valueOf(bpm);
@@ -1255,6 +1263,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             if (Config.get().saveAcoustidFingerprints() && best.acoustidFingerprint.isBlank()
                     && FpcalcInstaller.isAvailable()) {
                 step.accept(I18n.t("empreinte…"));
+                NowTagging.stage(NowTagging.Stage.FINGERPRINT);
                 log(I18n.t("  empreinte..."));
                 try {
                     best.acoustidFingerprint = Fingerprinter.compute(fichier).fingerprint();
@@ -1277,11 +1286,13 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 log(I18n.t("  translit: %s → %s", artistBeforeTranslit, best.artist));
 
             log(I18n.t("  lyrics..."));
+            NowTagging.stage(NowTagging.Stage.LYRICS);
             try { lyrics.enrich(best); } catch (Exception ignored) {}
 
             // ── ReplayGain (analyse locale, ne touche pas le fichier) ────────────
             if (rgEnabled()) {
                 log(I18n.t("  replaygain..."));
+                NowTagging.stage(NowTagging.Stage.REPLAYGAIN);
                 try {
                     ReplayGainAnalyzer.RGResult rg = replayGain.analyze(fichier.getAbsolutePath());
                     if (rg != null) {
@@ -2407,6 +2418,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // 5. MusicBrainz — réseau (avec fallbacks progressifs)
             if (exact == null) {
                 log(I18n.t("  MB search: '%s' / '%s'", artist, title));
+                NowTagging.stage(NowTagging.Stage.MUSICBRAINZ);
                 exact = mb.searchRecording(artist, title);
                 log(I18n.t("  MB search → %s résultat(s)%s", exact.size(),
                     exact.isEmpty() ? "" : I18n.t(" meilleur score=%s", exact.get(0).score)));
@@ -2837,6 +2849,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         String storedAcoustId = readTag(fichier, FieldKey.ACOUSTID_ID);
         boolean hasExistingId = !storedAcoustId.isBlank();
         List<TagInfo> r;
+        NowTagging.stage(NowTagging.Stage.ACOUSTID);
         if (hasExistingId && !Config.get().ignoreExistingFingerprints()) {
             // Option "lookup par identifiant" (SongKong) : interroger AcoustID par l'ID déjà présent plutôt que
             // de renoncer — voir Config.acoustidLookupByTrackId() pour le compromis (pas de re-vérification audio).
@@ -2875,6 +2888,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         if (!SongRecClient.isAvailable()) return null;
         try {
             log(I18n.t("  SongRec..."));
+            NowTagging.stage(NowTagging.Stage.SHAZAM);
             TagInfo sr = songRec.recognize(fichier);
             boolean srOk = sr != null && !sr.artist.isBlank() && !sr.title.isBlank();
             if (srOk) {

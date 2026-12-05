@@ -53,7 +53,6 @@ public class SettingsDialog extends JDialog {
     private JCheckBox  chkDeleteEmptyDirs;
     private JCheckBox  chkMergeFolderVariants;
     private JCheckBox  chkWindowsMusicLibrary;
-    private JCheckBox  chkFollowLog;
     private JCheckBox  chkUseLibraryRoot;
     private JTextField tfLibraryRoot;
     private JTextField tfPodcastLibraryRoot;
@@ -1487,11 +1486,6 @@ public class SettingsDialog extends JDialog {
             + "d'union, l'apostrophe, un « _ » à la place d'une espace ou l'encodage des accents. Simples renommages "
             + "sur le même disque ; un fichier déjà présent sous le même nom n'est jamais écrasé. Journal dans "
             + "~/.opentagger/rangement/."));
-        chkFollowLog       = new JCheckBox(I18n.t("Garder le panneau Journal synchronisé sur le fichier en cours de traitement"));
-        chkFollowLog.setToolTipText(I18n.t(
-            "Fait défiler automatiquement le panneau Journal (en bas de la fenêtre principale) pour "
-            + "toujours montrer la dernière ligne concernant le fichier actuellement traité, plutôt "
-            + "que de devoir faire défiler vous-même pour suivre la progression."));
 
         // ── Exemples en temps réel ──────────────────────────────────────────────
         com.opentagger.model.TagInfo ex1 = new com.opentagger.model.TagInfo();
@@ -1629,9 +1623,9 @@ public class SettingsDialog extends JDialog {
 
         JPanel p = form(
             new String[]{"", "Dossier racine bibliothèque :", "Dossier racine podcasts :", "Masque par défaut :",
-                    "", "", "", "", "", "Dossier fichiers non tagués :", "", "Dossier version / mix / coupé :", "", "", ""},
+                    "", "", "", "", "Dossier fichiers non tagués :", "", "Dossier version / mix / coupé :", "", "", ""},
             new JComponent[]{chkUseLibraryRoot, rootPanel, podcastRootPanel, cmbDefaultMask, chkAutoRename, chkDeleteEmptyDirs, chkMergeFolderVariants,
-                    chkFollowLog, chkMoveSkipped, skippedFolderPanel, chkMoveDurationMismatch, durationMismatchFolderPanel,
+                    chkMoveSkipped, skippedFolderPanel, chkMoveDurationMismatch, durationMismatchFolderPanel,
                     chkTrashShortDuration, chkAutoTrashDuplicates, chkVideoAutoRecover},
             "Renommage automatique des fichiers");
 
@@ -2435,7 +2429,6 @@ public class SettingsDialog extends JDialog {
         chkDeleteEmptyDirs.setSelected(cfg.bool("rename.delete_empty_dirs",  true));
         chkMergeFolderVariants.setSelected(cfg.mergeFolderVariants());
         chkWindowsMusicLibrary.setSelected(cfg.includeWindowsMusicLibrary());
-        chkFollowLog      .setSelected(cfg.bool("rename.follow_log",         true));
         cmbDefaultMask    .setEnabled(chkAutoRename.isSelected());
         chkMoveSkipped    .setSelected(cfg.bool("skipped.move_enabled",      false));
         tfSkippedFolder   .setText(cfg.str("skipped.move_folder",           ""));
@@ -2679,7 +2672,6 @@ public class SettingsDialog extends JDialog {
         p.setProperty("rename.delete_empty_dirs",      String.valueOf(chkDeleteEmptyDirs.isSelected()));
         p.setProperty("rename.merge_folder_variants",  String.valueOf(chkMergeFolderVariants.isSelected()));
         p.setProperty("startup.windows_music_library", String.valueOf(chkWindowsMusicLibrary.isSelected()));
-        p.setProperty("rename.follow_log",             String.valueOf(chkFollowLog.isSelected()));
         p.setProperty("skipped.move_enabled",          String.valueOf(chkMoveSkipped.isSelected()));
         p.setProperty("skipped.move_folder",           tfSkippedFolder.getText().trim());
         p.setProperty("duration_mismatch.move_enabled", String.valueOf(chkMoveDurationMismatch.isSelected()));
