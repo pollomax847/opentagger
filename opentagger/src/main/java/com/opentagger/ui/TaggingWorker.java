@@ -651,9 +651,21 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                     String srcExt = srcName.contains(".") ? srcName.substring(srcName.lastIndexOf('.') + 1).toLowerCase() : "";
                     // Un fichier déjà dans le format cible n'est PAS transcodé : on n'annonce donc rien (le message « transcodage → MP3… »
                     // s'affichait aussi pour un .mp3 déjà conforme). Un fichier qui a déjà échoué, inchangé depuis, n'est pas retenté.
+                    java.nio.file.Path earlier;
                     if (!srcExt.equals(fmt.ext)) {
                         if (com.opentagger.TranscodeFailureMemory.shared().known(srcPath)) {
                             log(I18n.t("  transcodage ignoré : ce fichier a déjà échoué (flux abîmé) et n'a pas changé"));
+                        } else if ((earlier = com.opentagger.AudioTranscoder.earlierConversion(srcPath, fmt)) != null) {
+                            // Déjà converti lors d'un passage précédent (source restée là, voir AudioDuration.parseDuration) : la
+                            // conversion est une entrée à part entière, traitée sous son nom. Reconvertir créait une copie de plus à
+                            // chaque démarrage, et la reprendre ici ferait traiter le même fichier deux fois.
+                            if (Config.get().transcodeDeleteSource()) com.opentagger.TrashHelper.moveToTrash(srcPath.toFile());
+                            entry.status = FileEntry.Status.SKIPPED;
+                            entry.skipReason = null;
+                            entry.keepInPlaceIfSkipped = true;
+                            entry.message = I18n.t("Déjà converti en %s — traité sous ce nom", earlier.getFileName());
+                            log(I18n.t("▶ SKIP   %s (déjà converti en %s)", fichier.getName(), earlier.getFileName()));
+                            return;
                         } else {
                             step.accept(I18n.t("transcodage → %s…", fmt.id.toUpperCase()));
                             NowTagging.stage(NowTagging.Stage.CONVERSION);

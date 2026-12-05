@@ -60,6 +60,17 @@ public class AudioTranscoder {
         String stem = srcName.contains(".")
                 ? srcName.substring(0, srcName.lastIndexOf('.')) : srcName;
 
+        // Conversion déjà faite lors d'un passage précédent, la source étant restée là : la reprendre au lieu d'en créer une copie
+        // de plus. Avant (2026-12-05), chaque démarrage reconvertissait ces sources en « _1 », « _2 »… (113 sources, jusqu'à 13
+        // copies). La source part alors dans la corbeille de l'appli (récupérable) si le réglage demande de la supprimer.
+        Path earlier = earlierConversion(source, format);
+        if (earlier != null) {
+            System.out.println("[OT] Conversion déjà faite reprise : " + earlier.getFileName() + " (au lieu d'une nouvelle copie de "
+                    + srcName + ")");
+            if (deleteSource) TrashHelper.moveToTrash(source.toFile());
+            return earlier;
+        }
+
         Path dest = source.getParent().resolve(stem + "." + format.ext);
         // Éviter d'écraser un fichier existant
         for (int i = 1; Files.exists(dest); i++)
@@ -84,6 +95,26 @@ public class AudioTranscoder {
         } finally {
             DiskIoThrottle.release(diskGate);
         }
+    }
+
+    /** « Titre.mp3 », « Titre_1.mp3 »… à côté de la source, de même durée qu'elle (donc sa conversion), ou null. Durée de la
+     *  source inconnue : rien ne le prouve, null. */
+    public static Path earlierConversion(Path source, Format format) {
+        Path dir = source.getParent();
+        if (dir == null) return null;
+        String name = source.getFileName().toString();
+        if (name.toLowerCase().endsWith("." + format.ext)) return null;
+        String stem = name.contains(".") ? name.substring(0, name.lastIndexOf('.')) : name;
+        Path cand = dir.resolve(stem + "." + format.ext);
+        if (!Files.exists(cand)) return null;
+        int srcSec = AudioDuration.probeSeconds(source.toAbsolutePath().toString());
+        if (srcSec <= 0) return null;
+        for (int i = 1; Files.exists(cand) && i <= 50; i++) {
+            int sec = AudioDuration.probeSeconds(cand.toAbsolutePath().toString());
+            if (sec > 0 && durationsMatch(srcSec, sec)) return cand;
+            cand = dir.resolve(stem + "_" + i + "." + format.ext);
+        }
+        return null;
     }
 
     /** Vrai si la source contient une pochette (flux image marqué « attached_pic »). */

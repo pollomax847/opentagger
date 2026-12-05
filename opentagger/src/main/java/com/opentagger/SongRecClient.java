@@ -316,8 +316,7 @@ public class SongRecClient {
                 "-of", "csv=p=0",
                 f.getAbsolutePath());
             pb.redirectErrorStream(true);
-            String out = ProcessUtils.readStringWithTimeout(pb, 10);
-            if (out != null && !out.isBlank()) return Double.parseDouble(out.trim());
+            return AudioDuration.parseDuration(ProcessUtils.readStringWithTimeout(pb, 10));   // avertissements mêlés à la sortie
         } catch (Exception ignored) {}
         return -1;
     }

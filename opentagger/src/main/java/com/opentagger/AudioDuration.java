@@ -21,10 +21,26 @@ public final class AudioDuration {
                 "-of", "csv=p=0",
                 path);
             pb.redirectErrorStream(true);
-            String out = ProcessUtils.readStringWithTimeout(pb, 10);
-            if (out != null && !out.isBlank())
-                return (int) Math.round(Double.parseDouble(out.trim()));
+            double d = parseDuration(ProcessUtils.readStringWithTimeout(pb, 10));
+            if (d >= 0) return (int) Math.round(d);
         } catch (Exception ignored) {}
+        return -1;
+    }
+
+    /**
+     * Durée lue dans la sortie de ffprobe, -1 si aucune. La sortie mêle aussi ses avertissements : une pochette abîmée
+     * (« [png @ 0x…] chunk too big », « [mjpeg @ …] unable to decode APP fields ») précède la durée, et l'ancien
+     * {@code parseDouble(out.trim())} échouait — durée « inconnue » pour ces fichiers. Effet vu en direct (2026-12-05) : le
+     * transcodage ne supprimait jamais la source (durée inconnue = conversion non prouvée), donc chaque démarrage la
+     * reconvertissait en une nouvelle copie « _1 », « _2 »… (jusqu'à 13 pour un même morceau).
+     */
+    public static double parseDuration(String out) {
+        if (out == null) return -1;
+        String[] lines = out.strip().split("\\R");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String l = lines[i].strip();
+            if (l.matches("\\d+(\\.\\d+)?")) return Double.parseDouble(l);
+        }
         return -1;
     }
 }
