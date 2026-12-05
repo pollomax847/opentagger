@@ -25,6 +25,49 @@ public class LastFmClient {
     private static final HttpClient http = HttpTimeouts.client();
     private final ObjectMapper mapper = new ObjectMapper();
 
+    /**
+     * Refus de la clé elle-même (2026-12-05) : depuis début décembre 2026, Last.fm répond 403 « Pro Required » (erreur 33)
+     * à TOUTES les méthodes pour cette clé — plus de 100 000 appels refusés en deux jours, 4 par fichier, chacun attendu
+     * pour rien. Erreurs 10 (clé invalide), 26 (clé suspendue) et 33 (Pro requis) visent la clé, pas la requête : au
+     * premier refus de ce genre, Last.fm est coupé jusqu'au prochain démarrage (le cache reste servi), avec UN message
+     * clair au lieu d'un avertissement par appel. Le prochain démarrage réessaie une fois.
+     */
+    private static volatile String keyRefused = null;
+
+    /** Raison du refus de la clé par Last.fm, ou null si Last.fm répond normalement. */
+    public static String keyRefused() { return keyRefused; }
+
+    static void resetRefusalForTests() { keyRefused = null; }
+
+    /** Codes d'erreur Last.fm qui visent la clé (toutes les requêtes échoueront) plutôt qu'une requête donnée. */
+    static boolean isKeyLevelError(int code) { return code == 10 || code == 26 || code == 33; }
+
+    /** Examine une réponse en erreur : si Last.fm refuse la clé, coupe Last.fm pour la session (une seule fois). */
+    static void noteRefusal(int status, String body) {
+        if (status == 200 || body == null || keyRefused != null) return;
+        int code;
+        String message;
+        try {
+            JsonNode root = new ObjectMapper().readTree(body);
+            code = root.path("error").asInt(0);
+            message = JsonText.of(root.path("message"), "").trim();
+        } catch (Exception e) {
+            return;
+        }
+        if (!isKeyLevelError(code)) return;
+        synchronized (LastFmClient.class) {
+            if (keyRefused != null) return;
+            keyRefused = message.isBlank() ? "erreur " + code : message + " (erreur " + code + ")";
+        }
+        System.out.println("[OT] ⚠ Last.fm refuse la clé : " + keyRefused
+                + " — Last.fm coupé jusqu'au prochain démarrage (genres, mood, biographies, écoutes : les autres sources prennent le relais)");
+    }
+
+    /** L'URL sans la valeur de api_key, pour les journaux (un secret n'a rien à faire dans un fichier journal). */
+    static String withoutKey(URI uri) {
+        return uri.toString().replaceAll("(api_key=)[^&]*", "$1…");
+    }
+
     private String                       cachedTagsKey  = null;
     private List<GenreFilter.Candidate>  cachedTagsList = null;
 
@@ -257,6 +300,7 @@ public class LastFmClient {
             JsonNode cached = mapper.readTree(cachedJson);
             return cached.has("error") ? null : cached;
         }
+        if (keyRefused != null) return null;   // clé refusée : aucun appel réseau, seul le cache sert
 
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(url))
@@ -289,8 +333,10 @@ public class LastFmClient {
             Thread.sleep(waitMs);
             response = http.send(request, HttpResponse.BodyHandlers.ofString());
         }
-        if (response.statusCode() != 200)
-            LOG.warning("Last.fm HTTP " + response.statusCode() + " : " + request.uri());
+        if (response.statusCode() != 200) {
+            noteRefusal(response.statusCode(), response.body());
+            if (keyRefused == null) LOG.warning("Last.fm HTTP " + response.statusCode() + " : " + withoutKey(request.uri()));
+        }
         return response;
     }
 
@@ -311,6 +357,7 @@ public class LastFmClient {
         int page = 1;
         // Sans plafond (plus de réglage « pistes max » depuis le 2026-10-03) ; garde-fou : 2 000 pages de 1000.
         while (page <= 2000) {
+            if (keyRefused != null) throw new Exception("Last.fm refuse la clé : " + keyRefused);
             int want = perPage;
             String url = BASE_URL + "?method=user.gettoptracks&user=" + encode(username)
                     + "&api_key=" + Config.get().lastfmKey() + "&format=json"
@@ -323,8 +370,10 @@ public class LastFmClient {
                     .GET()
                     .build();
             HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200)
+            if (response.statusCode() != 200) {
+                noteRefusal(response.statusCode(), response.body());
                 throw new Exception("Last.fm HTTP " + response.statusCode() + " : " + response.body());
+            }
 
             JsonNode top = mapper.readTree(response.body()).path("toptracks");
             JsonNode tracks = top.path("track");
