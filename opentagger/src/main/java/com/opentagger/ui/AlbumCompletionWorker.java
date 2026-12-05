@@ -282,6 +282,14 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
         int releaseDiscTotal = tl.tracks().stream()
                 .mapToInt(MusicBrainzClient.ReleaseTrack::disc).max().orElse(0);
 
+        // Dossiers où sont rangées les pistes déjà reconnues de cette parution : un fichier posé à côté d'elles est très
+        // probablement de cet album, un fichier ailleurs dans la bibliothèque demande plus de preuves (voir plausible()).
+        Set<java.nio.file.Path> anchorDirs = new HashSet<>();
+        for (FileEntry a : found.values()) {
+            java.nio.file.Path p = a.currentPath != null ? a.currentPath : a.file.toPath();
+            if (p.getParent() != null) anchorDirs.add(p.getParent());
+        }
+
         for (ReleaseTrack track : tl.tracks()) {
             if (isCancelled()) break;
             if (found.containsKey(track.recordingMbid())) continue; // déjà là
@@ -295,7 +303,7 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
                 // D'abord une copie en réserve du MÊME enregistrement (preuve exacte), puis la recherche par titre parmi les non reconnus.
                 hit = claimSurplus(surplus, track.recordingMbid(), relMbid);
                 fromSurplus = hit != null;
-                if (hit == null) hit = findCandidate(candidateIndex, track, releaseDiscTotal);
+                if (hit == null) hit = findCandidate(candidateIndex, track, releaseDiscTotal, anchorDirs);
                 if (hit == null) {
                     stillMissing.add((track.trackNo() > 0 ? track.trackNo() + ". " : "") + track.title());
                     continue;
@@ -510,14 +518,13 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
      * servent maintenant seulement à RASSEMBLER les candidats plausibles (pré-filtrage nécessaire :
      * scorer TOUS les fichiers SKIPPED/PENDING contre CHAQUE piste manquante serait bien trop
      * coûteux sur une grosse bibliothèque), plus un vrai argmax + seuil décide ENSUITE, au lieu de
-     * s'arrêter au premier qui répond à peu près. artistCompatible() reste un filtre DUR en amont
-     * (pas seulement une composante parmi d'autres du score) : conservé tel quel, c'est le
-     * garde-fou qui a corrigé un vrai cas trouvé en production (voir sa Javadoc, "Mercy" Madame
-     * Monsieur vs Shawn Mendes) — le poids artiste (6) dans le score pondéré seul n'aurait pas
-     * suffi à écarter ce genre de faux positif si le titre matchait bien par ailleurs.
+     * s'arrêter au premier qui répond à peu près. Avant le score, plausible() écarte DUREMENT tout
+     * candidat dont le titre complet, l'artiste ou la durée ne concorde pas (voir sa Javadoc : le
+     * score pondéré seul, avec son seuil de 0,4, laissait passer « Light » pour « Green Light »).
      */
     private FileEntry findCandidate(Map<String, List<FileEntry>> index,
-                                     MusicBrainzClient.ReleaseTrack track, int releaseDiscTotal) {
+                                     MusicBrainzClient.ReleaseTrack track, int releaseDiscTotal,
+                                     Set<java.nio.file.Path> anchorDirs) {
         String norm = normalize(track.title());
         if (norm.isBlank()) return null;
         // Piste MB au titre générique ("Unknown", "Track 5"...) : rare sur une vraie release
@@ -549,8 +556,7 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
         FileEntry best = null;
         double bestScore = -1.0;
         for (FileEntry c : pool) {
-            if (!artistCompatible(c, track.artist())) continue;
-            TagInfo candTags = new TagInfo();
+            java.nio.file.Path cPath = c.currentPath != null ? c.currentPath : c.file.toPath();
             // Même repli que la construction de l'index ci-dessus (doInBackground()) : un candidat
             // SKIPPED/PENDING a très souvent un titre de tag vide (c'est justement pour ça qu'il
             // n'a pas été identifié normalement) — sans repli sur le nom de fichier, scoreTrack()
@@ -558,7 +564,15 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             // quasi-totalité des candidats réels.
             String candTitle = (c.current != null && c.current.title != null && !c.current.title.isBlank())
                     ? c.current.title
-                    : filenameTitle((c.currentPath != null ? c.currentPath : c.file.toPath()).getFileName().toString());
+                    : filenameTitle(cPath.getFileName().toString());
+            String candArtist = (c.current != null && c.current.artist != null && !c.current.artist.isBlank())
+                    ? c.current.artist
+                    : filenameArtist(cPath.getFileName().toString());
+            int candSec = c.current != null ? c.current.durationSec : 0;
+            boolean sameFolder = cPath.getParent() != null && anchorDirs.contains(cPath.getParent());
+            if (!plausible(candTitle, candArtist, candSec, sameFolder, c.status == FileEntry.Status.SKIPPED,
+                    track.title(), track.artist(), track.lengthMs())) continue;
+            TagInfo candTags = new TagInfo();
             candTags.title = candTitle;
             if (c.current != null) {
                 candTags.artist     = c.current.artist;
@@ -574,24 +588,79 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
         return bestScore >= threshold ? best : null;
     }
 
+    // ── Peut-on donner cette piste à ce fichier sans l'avoir écouté ? ───────────────────────────────
+
+    /** Écart de durée au-delà duquel ce n'est plus le même enregistrement (une « radio edit » et la version album
+     *  diffèrent presque toujours de bien plus). */
+    static final int MAX_LENGTH_GAP_SEC = 10;
+    /** Ressemblance minimale des titres COMPLETS (versions comprises) : « Light » / « Green Light » = 0,71,
+     *  « Tik Tok (Fred Falke Radio Edit) » / « Tik Tok » = 0,56, « When the Last Curtain Falls » / « When the Curtain
+     *  Falls » = 0,91. */
+    static final double MIN_TITLE_SIMILARITY = 0.92;
+
     /**
-     * Garde-fou ajouté après un cas réel trouvé en testant l'appariement sur une vraie
-     * compilation ("110 Hits Été 2018") : une piste titrée juste "Mercy" existe à la fois chez
-     * Madame Monsieur (sur cette compilation) et chez Shawn Mendes (ailleurs dans la
-     * bibliothèque) — sans cette vérification, un candidat SKIPPED/PENDING nommé "Mercy" par un
-     * artiste QUELCONQUE aurait pu être réclamé pour la piste de Madame Monsieur, lui collant un
-     * artiste/album/MBID complètement faux. Permissif par construction (comme le matching de
-     * titre ci-dessus) : si le candidat n'a AUCUN artiste connu (nom de fichier seul, cas
-     * fréquent pour un vrai fichier égaré), on ne peut rien vérifier — on fait alors confiance au
-     * seul titre, comme avant ce correctif. Le rejet ne s'applique que si le candidat A un
-     * artiste renseigné ET qu'il ne ressemble à rien à l'artiste attendu.
+     * Vrai si le fichier peut recevoir cette piste sur la seule foi de son nom, de son artiste et de sa durée.
+     *
+     * <p>Avant le 2026-12-05, un mot en commun suffisait à mettre un fichier dans la liste (1 mot sur 2, 2 sur 3), le
+     * nom de version était retiré avant comparaison, l'artiste n'était vérifié que s'il était dans les tags, et le seuil
+     * final (0,4, celui de Picard pour choisir une piste DANS une parution déjà reconnue à l'écoute) acceptait le reste.
+     * Le résultat était noté 100 et marqué comme une identification MusicBrainz. Vu en direct sur une passe de 637
+     * pistes, dont environ la moitié fausses : « Je Porte Mon Coeur Sur Ma Main » (Elsa) → « Sur ma joue », « Light » →
+     * « Green Light », « Burn » → « Ganja Burn », « Tik Tok (Fred Falke Radio Edit) » → « Tik Tok », « Barbra Streisand
+     * (HK Mix) » → « (Afrojack Ducky Mix) ». Et les fichiers PENDING (pas encore écoutés) étaient pris dans toute la
+     * bibliothèque avant que l'empreinte audio ne passe.
+     *
+     * <p>Maintenant : le titre complet doit être le même (version comprise) ; l'artiste et la durée, quand on les
+     * connaît, doivent concorder ; un fichier qui n'est pas rangé à côté des pistes déjà reconnues de l'album doit avoir
+     * à la fois un artiste ET une durée qui concordent ; et un fichier pas encore écouté n'est pris que s'il est dans le
+     * dossier de l'album (sinon l'empreinte audio, plus sûre, s'en chargera à son tour).
+     *
+     * <p>Remplace aussi l'ancien garde-fou artiste (« Mercy » de Madame Monsieur réclamé par un fichier de Shawn Mendes,
+     * trouvé sur « 110 Hits Été 2018 ») qui ne regardait pas l'artiste écrit dans le nom du fichier.
      */
-    private boolean artistCompatible(FileEntry candidate, String expectedArtist) {
-        String candArtist = (candidate.current != null && candidate.current.artist != null)
-                ? candidate.current.artist.trim() : "";
-        if (candArtist.isBlank() || expectedArtist == null || expectedArtist.isBlank()) return true;
-        String a = normalize(candArtist), b = normalize(expectedArtist);
-        return a.equals(b) || a.contains(b) || b.contains(a);
+    static boolean plausible(String candTitle, String candArtist, int candSec, boolean sameFolder, boolean audioTried,
+                             String trackTitle, String trackArtist, int trackMs) {
+        if (!sameTitle(candTitle, trackTitle)) return false;
+        if (!audioTried && !sameFolder) return false;
+        Boolean artistOk = artistAgrees(candArtist, trackArtist);
+        Boolean lengthOk = candSec > 0 && trackMs > 0
+                ? Math.abs(candSec - Math.round(trackMs / 1000f)) <= MAX_LENGTH_GAP_SEC : null;
+        if (Boolean.FALSE.equals(artistOk) || Boolean.FALSE.equals(lengthOk)) return false;
+        return sameFolder || (artistOk != null && lengthOk != null);
+    }
+
+    /** Même titre, version comprise (« (Radio Edit) », « (X Remix) », « (Live) ») ; le featuring final ne compte pas. */
+    static boolean sameTitle(String a, String b) {
+        if (a == null || b == null) return false;
+        String na = titleKey(com.opentagger.MatchScorer.withoutFeaturing(a));
+        String nb = titleKey(com.opentagger.MatchScorer.withoutFeaturing(b));
+        if (na.isEmpty() || nb.isEmpty()) return false;
+        if (!na.equals(nb) && com.opentagger.TrackMatcher.titleSimilarity(na, nb) < MIN_TITLE_SIMILARITY) return false;
+        return com.opentagger.MatchScorer.versionAgreement(a, b) >= 1;
+    }
+
+    private static String titleKey(String s) {
+        return com.opentagger.AlbumMatcher.norm(s.replace("&", " and ").replaceAll("['’‘ʼ`´]", ""));
+    }
+
+    /** {@code null} si l'un des deux artistes est inconnu (vide, « Various Artists », « Artiste inconnu »…). */
+    static Boolean artistAgrees(String cand, String expected) {
+        if (cand == null || expected == null || cand.isBlank() || expected.isBlank()) return null;
+        if (TaggingWorker.isGenericTag(cand) || CompilationClusterWorker.isVariousArtists(cand)) return null;
+        if (com.opentagger.MatchScorer.artistScore(cand, expected) >= 0.8) return true;
+        // « Beatles » / « The Beatles », « Elsa » / « Elsa Lunghini » : l'un contient l'autre, mot pour mot.
+        String a = com.opentagger.AlbumMatcher.norm(cand), b = com.opentagger.AlbumMatcher.norm(expected);
+        String shorter = a.length() <= b.length() ? a : b, longer = shorter == a ? b : a;
+        return shorter.length() >= 4 && (" " + longer + " ").contains(" " + shorter + " ");
+    }
+
+    /** « 02 - Elsa - Je porte… » → « Elsa » ; « Artiste - Album - 12 - Titre » → « Artiste » ; rien sans « - ». */
+    static String filenameArtist(String filename) {
+        int dot = filename.lastIndexOf('.');
+        String name = dot > 0 ? filename.substring(0, dot) : filename;
+        name = name.replaceAll("^\\d{1,3}[\\s.\\-_]+", "");
+        int sep = name.indexOf(" - ");
+        return sep > 0 ? name.substring(0, sep).trim() : "";
     }
 
     private int countSharedWords(String[] a, String[] b) {
@@ -636,10 +705,13 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
         return s;
     }
 
-    private String filenameTitle(String filename) {
+    static String filenameTitle(String filename) {
         // Retire l'extension
         int dot = filename.lastIndexOf('.');
         String name = dot > 0 ? filename.substring(0, dot) : filename;
+        // « Artiste - Album - 12 - Titre » (noms donnés par OpenTagger et songrec-rename) : le titre est après le numéro
+        java.util.regex.Matcher numbered = java.util.regex.Pattern.compile("^.+? - \\d{1,3} - (.+)$").matcher(name);
+        if (numbered.matches()) return numbered.group(1).trim();
         // Retire le numéro de piste en tête : "03 - " ou "03."
         name = name.replaceAll("^\\d{1,3}[\\s.\\-_]+", "");
         // Retire "Artiste - " en tête si présent
