@@ -1460,7 +1460,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     private boolean tagsNameASong(TagInfo t, MusicBrainzClient mb) {
         if (t.artist.isBlank() || t.title.isBlank() || isGenericTag(t.artist) || isGenericTag(t.title)
                 || isContinuousMixTitle(t.title)) return false;
-        if (!t.recordingMbid.isBlank()) return true;
+        if (!t.recordingMbid.isBlank() || namesOneTrack(t.title)) return true;
         try {
             for (TagInfo r : mb.searchRecording(t.artist, t.title)) {
                 if (SameSong.matches(t.artist, t.title, r.artist, r.title)) return true;
@@ -1469,6 +1469,27 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             log(I18n.t("  vérification du format long impossible (%s) — tags gardés comme avant", e.getMessage()));
         }
         return false;
+    }
+
+    /** Mention de version propre à UN morceau : « (Fernando Tessis Remix) », « (Radio Edit) », « (Original Mix) », « feat. ». */
+    private static final java.util.regex.Pattern TRACK_VERSION = java.util.regex.Pattern.compile(
+            "(?iU)[(\\[][^)\\]]*\\b(remix|rmx|edit|rework|bootleg|dub|vip|original mix|extended mix|club mix|radio mix)\\b[^)\\]]*[)\\]]"
+            + "|\\s(feat\\.?|ft\\.)\\s");
+
+    /** Le titre désigne-t-il à lui seul UN morceau (une version de morceau), et pas un mix ? Un set de 53 min renommé
+     *  « Alex Dias – Mococa (Fernando Tessis Remix) » par songrec-rename : MusicBrainz ne connaît pas ce remix, mais un
+     *  remix de quelqu'un est un morceau, pas un mix d'une heure. */
+    static boolean namesOneTrack(String title) {
+        return title != null && TRACK_VERSION.matcher(title).find() && !isContinuousMixTitle(title);
+    }
+
+    /** « Saison 1 - Episode 9 », « Episode 16 Saison 5 », « S01E09 » : un numéro d'épisode, rien d'autre. */
+    private static final java.util.regex.Pattern EPISODE_LABEL = java.util.regex.Pattern.compile(
+            "(?iU)^\\W*(?:(?:saison|season)\\W*\\d{1,3}\\W*[ée]pisode\\W*\\d{1,4}|[ée]pisode\\W*\\d{1,4}\\W*(?:saison|season)\\W*\\d{1,3}"
+            + "|s\\d{1,2}\\W*e\\d{1,3})\\W*$");
+
+    static boolean isEpisodeLabel(String title) {
+        return title != null && EPISODE_LABEL.matcher(title).matches();
     }
 
     static boolean looksLikeVideoRip(String fileName) {
@@ -2268,6 +2289,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             TagInfo ytInfo = ytUrl != null ? YouTubeOEmbedClient.fetch(ytUrl) : null;
             String mixArtist = forceReidentify ? "" : cleanSearchTerm(readTag(fichier, FieldKey.ARTIST));
             String mixTitle  = forceReidentify ? "" : cleanSearchTerm(readTag(fichier, FieldKey.TITLE));
+            final boolean artistTagged = !mixArtist.isBlank() && !isGenericTag(mixArtist);
             if (isGenericTag(mixArtist)) mixArtist = "";
             if (isGenericTag(mixTitle))  mixTitle  = "";
             if (ytInfo != null && !ytInfo.title.isBlank()) {
@@ -2279,6 +2301,14 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 String[] fn = parseFilename(fichier);
                 if (mixArtist.isBlank() && !isGenericTag(fn[0])) mixArtist = fn[0];
                 if (mixTitle.isBlank()  && !isGenericTag(fn[1])) mixTitle  = fn[1];
+            }
+            // Sans aucun tag d'artiste, « La meilleure version de moi-même – Saison 1 - Episode 9 » (43 min) est l'épisode d'une
+            // série, pas le mix d'un artiste nommé « La meilleure version de moi-même » (vu le 2026-12-05). Les épisodes d'un
+            // DJ TAGUÉ (« Frantz Dfk – Episode 16 Saison 5 ») restent des mixs.
+            if (!artistTagged && isEpisodeLabel(mixTitle)) {
+                log(I18n.t("  Format long (%d min) sans tag, nommé comme l'épisode d'une série (« %s – %s ») → non identifié",
+                        existingTags.durationSec / 60, mixArtist, mixTitle));
+                return List.of();
             }
             if (!mixArtist.isBlank() && !mixTitle.isBlank() && !TagEnrichment.hasNonLatinChars(mixArtist)
                     && !TagEnrichment.hasNonLatinChars(mixTitle)) {

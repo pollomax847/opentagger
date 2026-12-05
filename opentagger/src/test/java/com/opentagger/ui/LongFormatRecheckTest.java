@@ -41,4 +41,23 @@ public class LongFormatRecheckTest {
         assertFalse(MainFrame.needsLongFormatRecheck(tags(240, "79e74c63"), null));
         assertFalse(MainFrame.needsLongFormatRecheck(tags(3600, ""), null));
     }
+
+    @Test public void aRemixOrAnEditNamesOneTrackButAContinuousMixDoesNot() {
+        assertTrue(TaggingWorker.namesOneTrack("Mococa (Fernando Tessis Remix)"));
+        assertTrue(TaggingWorker.namesOneTrack("Sweet Love (Blacksmith Remix)"));
+        assertTrue(TaggingWorker.namesOneTrack("Satisfaction [Radio Edit]"));
+        assertTrue(TaggingWorker.namesOneTrack("Promises feat. Sam Smith"));
+        assertFalse(TaggingWorker.namesOneTrack("For Lack of a Better Name (continuous mix)"));
+        assertFalse(TaggingWorker.namesOneTrack("Defected in the House Amsterdam 09 (Continuous DJ Mix)"));
+        assertFalse(TaggingWorker.namesOneTrack("Mix Bar Live 15 Aout 2015"));
+        assertFalse(TaggingWorker.namesOneTrack("Episode 16 Saison 5"));
+    }
+
+    @Test public void anEpisodeNumberAloneIsAnEpisodeLabel() {
+        assertTrue(TaggingWorker.isEpisodeLabel("Saison 1 -Episode 9"));
+        assertTrue(TaggingWorker.isEpisodeLabel("Episode 16 Saison 5"));
+        assertTrue(TaggingWorker.isEpisodeLabel("S06E01"));
+        assertFalse(TaggingWorker.isEpisodeLabel("Funky Disco Mix Sessions Episode 16"));
+        assertFalse(TaggingWorker.isEpisodeLabel("Saison des pluies"));
+    }
 }
