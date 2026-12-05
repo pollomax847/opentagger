@@ -20,7 +20,18 @@ public class AcoustIdClient {
 
     private static final HttpClient http = HttpTimeouts.client();
     private final ObjectMapper mapper = new ObjectMapper();
-    private final MusicBrainzClient mbClient = new MusicBrainzClient();
+    /**
+     * Client MusicBrainz qui complète les tags. Jusqu'au 2026-12-05 c'était TOUJOURS un client à part, que personne ne
+     * réglait : l'indice d'album (tag ou dossier, {@link MusicBrainzClient#setPreferredAlbum}) donné par TaggingWorker à SON
+     * client n'arrivait jamais ici, et une piste reconnue par AcoustID recevait la parution choisie sans regarder l'album
+     * du dossier. TaggingWorker passe maintenant son propre client (même fichier, mêmes indices).
+     */
+    private final MusicBrainzClient mbClient;
+
+    public AcoustIdClient() { this(new MusicBrainzClient()); }
+
+    /** Avec le client MusicBrainz de l'appelant, pour qu'il profite des indices déjà donnés (album, faits du fichier). */
+    public AcoustIdClient(MusicBrainzClient mb) { this.mbClient = mb != null ? mb : new MusicBrainzClient(); }
 
     // Règle d'usage publiée par AcoustID (https://acoustid.org/webservice) : "Do not make more than 3
     // requests per second". Jusqu'au 2026-09-20 RIEN ne la respectait : seul fpcalc était limité
@@ -64,7 +75,33 @@ public class AcoustIdClient {
     private String lastFingerprint = "";
     private String lastAcoustId    = "";
 
-    private static final String META_FULL = "recordings+releaseids+releasegroups+sources+compress";
+    // Parutions et pistes demandées aussi (2026-12-05) : elles servent à choisir, parmi les enregistrements qu'une empreinte
+    // désigne, celui qui ressemble au fichier (album, n° de piste, nombre de pistes), et au vote par dossier (AlbumVote).
+    private static final String META_FULL = "recordings+releasegroups+releases+tracks+sources+compress";
+
+    // Réponses par fichier (chemin + taille + date) partagées entre instances, 60 min : le vote par dossier (AlbumVote)
+    // calcule l'empreinte de chaque fichier du dossier, et chacun repasse ensuite ici pour sa propre identification — sans
+    // ce cache, deux calculs d'empreinte et deux requêtes par fichier. Borné (texte JSON, ~5–40 Ko par réponse).
+    private static final long RESPONSE_TTL_MS = 60L * 60 * 1000;
+    private static final int  RESPONSE_MAX_CHARS = 400_000;
+    private static final java.util.LinkedHashMap<String, Object[]> RESPONSES =
+            new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Object[]> e) { return size() > 300; }
+            };
+
+    private static Object[] cachedResponse(String fileKey) {
+        synchronized (RESPONSES) {
+            Object[] hit = RESPONSES.get(fileKey);
+            if (hit == null) return null;
+            if (System.currentTimeMillis() - (Long) hit[2] > RESPONSE_TTL_MS) { RESPONSES.remove(fileKey); return null; }
+            return hit;
+        }
+    }
+
+    private static void rememberResponse(String fileKey, String fingerprint, String body) {
+        if (body == null || body.length() > RESPONSE_MAX_CHARS) return;
+        synchronized (RESPONSES) { RESPONSES.put(fileKey, new Object[]{ fingerprint, body, System.currentTimeMillis() }); }
+    }
 
     /**
      * POST d'un lookup AcoustID (créneau ≤ 3 req/s, corps gzip, jusqu'à 3 essais sur 429/5xx). Renvoie la
@@ -107,37 +144,93 @@ public class AcoustIdClient {
     public List<TagInfo> identify(File fichier) throws Exception {
         lastFingerprint = "";
         lastAcoustId    = "";
+        lastAmbiguity   = null;
 
         // Sans clé configurée, la requête AcoustID échouerait de toute façon — éviter le calcul
         // d'empreinte (fpcalc, coûteux en CPU) ET l'appel réseau inutiles sur chaque fichier,
         // même pattern que DiscogsClient/FanArtClient/LastFmClient.
         if (Config.get().acoustidKey().isBlank()) return List.of();
+        JsonNode root = lookupFile(fichier);
+        return root == null ? List.of() : resultsFrom(root);
+    }
 
+    /** Réponse AcoustID complète pour ce fichier (mémo de l'instance, puis cache partagé, sinon fpcalc + requête) ;
+     *  {@code null} si l'empreinte ou la requête a échoué. Remplit {@link #lastFingerprint}. */
+    private JsonNode lookupFile(File fichier) throws Exception {
         String fileKey = fichier.getAbsolutePath() + "|" + fichier.length() + "|" + fichier.lastModified();
-        JsonNode root;
         if (fileKey.equals(memoKey) && memoRoot != null) {
-            root = memoRoot;                       // même fichier, même empreinte : réponse déjà en main
-            lastFingerprint = memoFingerprint;
-        } else {
-            // 1. Générer l'empreinte audio avec fpcalc (JSON, max 120s comme Picard)
-            Fingerprinter.Result fp;
-            try {
-                fp = Fingerprinter.compute(fichier);
-            } catch (Exception e) {
-                System.out.println("  " + e.getMessage());
-                return List.of();
-            }
-            lastFingerprint = fp.fingerprint();
-
-            // 2. Envoyer l'empreinte à AcoustID avec meta complet (comme Picard)
-            root = postLookup("client=" + Config.get().acoustidKey()
-                    + "&duration=" + fp.duration()
-                    + "&fingerprint=" + URLEncoder.encode(fp.fingerprint(), StandardCharsets.UTF_8)
-                    + "&meta=" + META_FULL);
-            if (root == null) return List.of();
-            memoKey = fileKey; memoFingerprint = fp.fingerprint(); memoRoot = root;
+            lastFingerprint = memoFingerprint;     // même fichier, même empreinte : réponse déjà en main
+            return memoRoot;
         }
-        return resultsFrom(root);
+        Object[] shared = cachedResponse(fileKey);
+        if (shared != null) {
+            try {
+                JsonNode root = mapper.readTree((String) shared[1]);
+                lastFingerprint = (String) shared[0];
+                memoKey = fileKey; memoFingerprint = lastFingerprint; memoRoot = root;
+                return root;
+            } catch (Exception ignored) {
+                // illisible : on recalcule
+            }
+        }
+        // 1. Générer l'empreinte audio avec fpcalc (JSON, max 120s comme Picard)
+        Fingerprinter.Result fp;
+        try {
+            fp = Fingerprinter.compute(fichier);
+        } catch (InterruptedException ie) {
+            throw ie;
+        } catch (Exception e) {
+            System.out.println("  " + e.getMessage());
+            return null;
+        }
+        lastFingerprint = fp.fingerprint();
+
+        // 2. Envoyer l'empreinte à AcoustID avec meta complet (comme Picard)
+        JsonNode root = postLookup("client=" + Config.get().acoustidKey()
+                + "&duration=" + fp.duration()
+                + "&fingerprint=" + URLEncoder.encode(fp.fingerprint(), StandardCharsets.UTF_8)
+                + "&meta=" + META_FULL);
+        if (root == null) return null;
+        memoKey = fileKey; memoFingerprint = fp.fingerprint(); memoRoot = root;
+        rememberResponse(fileKey, fp.fingerprint(), root.toString());
+        return root;
+    }
+
+    /** Une parution sur laquelle figure un enregistrement que l'empreinte du fichier désigne (pour {@link AlbumVote}). */
+    public record ReleaseHit(String recordingId, String recordingTitle, String releaseId, String releaseTitle,
+                             int discNo, int trackNo, int trackCount) {}
+
+    /**
+     * Toutes les parutions des enregistrements que l'empreinte de ce fichier désigne avec une confiance d'au moins
+     * {@code minScore} — {@code null} si l'empreinte n'a pas pu être obtenue (pas de clé, fpcalc ou AcoustID en échec),
+     * liste vide si AcoustID ne connaît pas l'empreinte. La réponse est gardée : l'identification du fichier la réutilise.
+     */
+    public List<ReleaseHit> releaseHits(File fichier, double minScore) throws Exception {
+        if (Config.get().acoustidKey().isBlank()) return null;
+        JsonNode root = lookupFile(fichier);
+        if (root == null) return null;
+        return releaseHitsOf(root, minScore);
+    }
+
+    static List<ReleaseHit> releaseHitsOf(JsonNode root, double minScore) {
+        List<ReleaseHit> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (JsonNode result : root.path("results")) {
+            if (result.path("score").asDouble() < minScore) continue;
+            for (JsonNode rec : result.path("recordings")) {
+                String recId = JsonText.of(rec.path("id"), "").trim();
+                if (recId.isBlank()) continue;
+                String recTitle = JsonText.of(rec.path("title"), "").trim();
+                for (JsonNode rg : rec.path("releasegroups")) {
+                    for (JsonNode rel : rg.path("releases")) {
+                        MatchScorer.ReleaseFacts rf = MatchScorer.fromAcoustIdRelease(rg, rel);
+                        if (rf.id().isBlank() || !seen.add(recId + "|" + rf.id())) continue;
+                        out.add(new ReleaseHit(recId, recTitle, rf.id(), rf.title(), rf.discNo(), rf.trackNo(), rf.trackCount()));
+                    }
+                }
+            }
+        }
+        return out;
     }
 
     /**
@@ -216,11 +309,19 @@ public class AcoustIdClient {
         return known;
     }
 
+    /** Deux morceaux DIFFÉRENTS à égalité pour la dernière empreinte (texte pour le journal), sinon {@code null}. */
+    private String lastAmbiguity = null;
+
+    public String lastAmbiguity() { return lastAmbiguity; }
+
     /** Suite commune à identify()/identifyByTrackId() : MBID candidats → tags complets MusicBrainz. */
     private List<TagInfo> resultsFrom(JsonNode root) {
-        List<MbidCandidate> mbids = parseMbids(root);
+        lastAmbiguity = null;
+        List<MbidCandidate> mbids = rankCandidates(root, mbClient.fileFacts(), mbClient.preferredAlbum(), MatchScorer.Prefs.fromConfig());
         extractAcoustId(root);
         if (mbids.isEmpty()) return List.of();
+        lastAmbiguity = ambiguityOf(lastRanked);
+        if (lastAmbiguity != null) return List.of();
 
         // 4. Récupérer les tags complets depuis MusicBrainz pour les premiers MBIDs
         List<TagInfo> results = fetchBestFromMusicBrainz(mbids);
@@ -232,47 +333,137 @@ public class AcoustIdClient {
         return results;
     }
 
-    /** Un MBID candidat associé au score de confiance AcoustID du résultat qui l'a produit, et au
-     *  nombre de soumissions indépendantes ayant lié cette empreinte à ce MBID précis ("sources",
-     *  écart trouvé vs SongKong — AcoustidHelper.getRecordingsWithMostSources() — analyse du jar
-     *  décompilé 2026-09-18). Déjà demandé dans la requête (meta=...+sources+...) mais jamais lu
-     *  jusqu'ici — vérifié en direct (curl réel, 2026-09-18) : le champ existe bien à
-     *  results[].recordings[].sources. Utilisé UNIQUEMENT comme second critère de tri, jamais
-     *  comme filtre dur : un vrai test en direct sur un remix peu commun a donné sources=1 pour un
-     *  match pourtant clairement correct (le nom du remix apparaît tel quel dans la réponse) — sur
-     *  une bibliothèque avec beaucoup de contenu rare/remix comme celle-ci, rejeter ou pénaliser un
-     *  score juste pour un faible nombre de sources produirait de vrais faux négatifs. */
+    /** Un MBID candidat : confiance AcoustID du résultat qui l'a produit et nombre de soumissions indépendantes
+     *  (« sources ») ayant relié cette empreinte à cet enregistrement. Un faible nombre de sources n'est jamais un rejet
+     *  (vérifié en direct le 2026-09-18 : un remix rare, correct, n'avait qu'une source) — voir {@link #rank}. */
     private record MbidCandidate(String mbid, double acoustidScore, int sources) {}
 
-    private List<MbidCandidate> parseMbids(JsonNode root) {
-        // MusicBrainz ne renvoie aucun score pour un lookup direct par ID (TagInfo.score y est
-        // toujours 100) : le seul signal de confiance disponible pour départager plusieurs MBIDs
-        // candidats est celui d'AcoustID lui-même, capturé ici avant d'être perdu.
-        java.util.Map<String, Double> bestScoreByMbid   = new java.util.LinkedHashMap<>();
-        java.util.Map<String, Integer> sourcesByMbid    = new java.util.LinkedHashMap<>();
+    /** Un enregistrement désigné par l'empreinte, avec ce qu'AcoustID en dit et sa note de classement. */
+    record Ranked(String mbid, String title, String artist, double acoustidScore, int sources, double fit, double rank) {}
+
+    // Poids du classement : confiance de l'empreinte × (base + ressemblance avec le fichier + nombre de soumissions).
+    static final double RANK_BASE = 0.35, RANK_FIT = 0.50, RANK_SUPPORT = 0.15;
+    /** Écart de note sous lequel deux morceaux différents sont jugés à égalité. */
+    static final double AMBIGUITY_MARGIN = 0.03;
+
+    /**
+     * Classement des enregistrements qu'une empreinte désigne (2026-12-05, comparaison avec Picard). Avant : la confiance de
+     * l'empreinte, puis le nombre de soumissions — mais tous les enregistrements d'un même résultat AcoustID ont la MÊME
+     * confiance, et ce résultat mélange souvent l'original, des lives, des remixes… voire un autre morceau mal relié.
+     * Maintenant chaque enregistrement est aussi comparé au fichier ({@link MatchScorer#pairFit} : titre, artiste, durée,
+     * et sa meilleure parution — album du tag ou du dossier, n° et nombre de pistes, année). Le nombre de soumissions garde
+     * un poids propre : un lien isolé (1 soumission, peut-être un fichier mal tagué soumis par quelqu'un) ne doit pas
+     * l'emporter sur un lien confirmé 20 fois juste parce qu'il ressemble aux tags — les tags peuvent être faux.
+     */
+    static List<Ranked> rank(JsonNode root, MatchScorer.FileFacts facts, String albumHint, MatchScorer.Prefs prefs) {
+        java.util.Map<String, double[]> agg = new java.util.LinkedHashMap<>();       // mbid → {score, sources, fit}
+        java.util.Map<String, String[]> text = new java.util.HashMap<>();             // mbid → {titre, artiste}
         for (JsonNode result : root.path("results")) {
-            // Seuil abaissé à 0.5 comme Picard — AcoustID peut donner 0.6-0.8 sur fichiers bruités
             double score = result.path("score").asDouble();
-            if (score < 0.5) continue;
-            for (JsonNode recording : result.path("recordings")) {
-                String mbid = JsonText.of(recording.path("id"), "");
+            if (score < 0.5) continue;                     // seuil de Picard : AcoustID peut donner 0,6-0,8 sur un fichier bruité
+            for (JsonNode rec : result.path("recordings")) {
+                String mbid = JsonText.of(rec.path("id"), "").trim();
                 if (mbid.isBlank()) continue;
-                bestScoreByMbid.merge(mbid, score, Math::max);
-                sourcesByMbid.merge(mbid, recording.path("sources").asInt(0), Math::max);
+                String title = JsonText.of(rec.path("title"), "").trim();
+                StringBuilder artist = new StringBuilder();
+                JsonNode artists = rec.path("artists");
+                for (int k = 0; k < artists.size(); k++) {          // « joinphrase » suit l'artiste qui la porte
+                    JsonNode a = artists.get(k);
+                    artist.append(JsonText.of(a.path("name"), ""));
+                    if (k < artists.size() - 1) artist.append(JsonText.of(a.path("joinphrase"), " & "));
+                }
+                int len = (int) Math.round(rec.path("duration").asDouble(0));
+                double fit;
+                if (title.isBlank()) {
+                    fit = 0.5;                             // enregistrement sans métadonnées chez AcoustID : neutre
+                } else {
+                    fit = -1;
+                    for (JsonNode rg : rec.path("releasegroups"))
+                        for (JsonNode rel : rg.path("releases"))
+                            fit = Math.max(fit, MatchScorer.pairFit(facts, title, artist.toString(), len, albumHint,
+                                    MatchScorer.fromAcoustIdRelease(rg, rel), prefs));
+                    if (fit < 0) fit = MatchScorer.pairFit(facts, title, artist.toString(), len, albumHint, null, prefs);
+                }
+                int sources = rec.path("sources").asInt(0);
+                double[] cur = agg.get(mbid);
+                if (cur == null) agg.put(mbid, new double[]{ score, sources, fit });
+                else { cur[0] = Math.max(cur[0], score); cur[1] = Math.max(cur[1], sources); cur[2] = Math.max(cur[2], fit); }
+                if (!title.isBlank()) text.putIfAbsent(mbid, new String[]{ title, artist.toString() });
             }
         }
-        List<MbidCandidate> mbids = new ArrayList<>();
-        bestScoreByMbid.forEach((mbid, score) ->
-                mbids.add(new MbidCandidate(mbid, score, sourcesByMbid.getOrDefault(mbid, 0))));
-        // Score AcoustID en premier (mesure la qualité acoustique du matching, le signal principal
-        // établi de longue date) ; sources en second, seulement pour départager une VRAIE égalité
-        // de score entre deux MBID différents pour la même empreinte — jamais pour reclasser un
-        // score par ailleurs meilleur derrière un score moins bon juste parce que plus "corroboré".
-        mbids.sort((a, b) -> {
-            int byScore = Double.compare(b.acoustidScore(), a.acoustidScore());
-            return byScore != 0 ? byScore : Integer.compare(b.sources(), a.sources());
+        double maxSources = 1;
+        for (double[] v : agg.values()) maxSources = Math.max(maxSources, v[1]);
+        List<Ranked> out = new ArrayList<>();
+        for (var e : agg.entrySet()) {
+            double[] v = e.getValue();
+            double support = maxSources <= 1 ? 1 : Math.log1p(v[1]) / Math.log1p(maxSources);
+            double rank = v[0] * (RANK_BASE + RANK_FIT * v[2] + RANK_SUPPORT * support);
+            String[] t = text.getOrDefault(e.getKey(), new String[]{ "", "" });
+            out.add(new Ranked(e.getKey(), t[0], t[1], v[0], (int) v[1], v[2], rank));
+        }
+        out.sort((a, b) -> {
+            int c = Double.compare(b.rank(), a.rank());
+            if (c != 0) return c;
+            c = Double.compare(b.acoustidScore(), a.acoustidScore());
+            return c != 0 ? c : Integer.compare(b.sources(), a.sources());
         });
-        return mbids;
+        // Consensus : si un AUTRE morceau a au moins OUTNUMBERED fois plus de soumissions que celui qui ressemble le plus au
+        // fichier (avec une empreinte aussi sûre), c'est lui qui passe en tête. Les tags peuvent être faux, et un lien isolé
+        // peut venir d'un fichier tagué pareil — un fichier mal tagué soumis à AcoustID se « confirmerait » lui-même.
+        // (Avant le 2026-12-05, le plus soumis était toujours pris à confiance égale : c'est ce qui reste ici.)
+        if (out.size() > 1) {
+            Ranked top = out.get(0);
+            Ranked consensus = null;
+            for (Ranked o : out.subList(1, out.size()))
+                if (outnumbers(o, top) && (consensus == null || o.sources() > consensus.sources())) consensus = o;
+            if (consensus != null) { out.remove(consensus); out.add(0, consensus); }
+        }
+        return out;
+    }
+
+    /** {@code o} est un autre morceau, au moins aussi sûr, relié {@value #OUTNUMBERED} fois plus souvent que {@code top}. */
+    static boolean outnumbers(Ranked o, Ranked top) {
+        return !o.title().isBlank() && !top.title().isBlank() && o.acoustidScore() >= 0.8
+                && o.acoustidScore() >= top.acoustidScore() - 0.05
+                && o.sources() >= OUTNUMBERED * Math.max(1, top.sources())
+                && MatchScorer.titleScore(top.title(), o.title()) < SAME_SONG;
+    }
+
+    /** Un morceau différent relié au moins autant de fois plus souvent l'emporte sur la ressemblance aux tags (voir {@link #rank}). */
+    static final int OUTNUMBERED = 4;
+    /** Titres principaux au moins aussi proches : versions d'un même morceau (« Summer Sixteen » / « Summer Deep » : 0,57). */
+    static final double SAME_SONG = 0.8;
+
+    /**
+     * Deux morceaux DIFFÉRENTS (titres principaux sans rapport) à quasi-égalité en tête, chacun avec une empreinte sûre, sans
+     * que l'un soit nettement plus soumis que l'autre : rien ne permet de choisir — mieux vaut laisser SongRec (une autre
+     * empreinte) ou le texte trancher que tirer à pile ou face (avant, le premier de la liste était pris). Des versions d'un
+     * même morceau (live, remix, radio edit) ne sont pas une ambiguïté : la ressemblance (durée, titre complet, album) les
+     * départage.
+     */
+    static String ambiguityOf(List<Ranked> ranked) {
+        if (ranked.size() < 2) return null;
+        Ranked top = ranked.get(0);
+        if (top.title().isBlank()) return null;
+        for (int i = 1; i < ranked.size(); i++) {
+            Ranked o = ranked.get(i);
+            if (o.title().isBlank() || o.acoustidScore() < 0.8) continue;
+            if (MatchScorer.titleScore(top.title(), o.title()) >= SAME_SONG) continue;   // même morceau, autre version
+            if (outnumbers(top, o) || outnumbers(o, top)) continue;                      // le consensus a tranché
+            if (Math.abs(o.rank() - top.rank()) <= AMBIGUITY_MARGIN)
+                return "« " + top.artist() + " – " + top.title() + " » (" + top.sources() + " soumission(s)) / « "
+                        + o.artist() + " – " + o.title() + " » (" + o.sources() + ")";
+        }
+        return null;
+    }
+
+    private List<Ranked> lastRanked = List.of();
+
+    private List<MbidCandidate> rankCandidates(JsonNode root, MatchScorer.FileFacts facts, String albumHint, MatchScorer.Prefs prefs) {
+        lastRanked = rank(root, facts, albumHint, prefs);
+        List<MbidCandidate> out = new ArrayList<>(lastRanked.size());
+        for (Ranked r : lastRanked) out.add(new MbidCandidate(r.mbid(), r.acoustidScore(), r.sources()));
+        return out;
     }
 
     /** Extrait le meilleur AcoustID track ID (résultat de score le plus élevé). */
@@ -288,29 +479,21 @@ public class AcoustIdClient {
     }
 
     /**
-     * Essaie jusqu'à 3 MBIDs (par ordre de confiance AcoustID décroissante) et retourne le
-     * meilleur résultat. TagInfo.score d'un lookup MB direct est toujours 100 (l'API n'a pas
-     * de notion de score pour un lookup par ID) : le classement se fait donc sur le score
-     * AcoustID de départ, pas sur ce score MB qui ne discrimine rien entre les candidats.
+     * Tags complets MusicBrainz du premier candidat du classement ({@link #rank}) que MusicBrainz connaît — jusqu'à 3
+     * essais, seulement pour passer un identifiant fusionné/supprimé chez MusicBrainz. TagInfo.score d'un lookup direct vaut
+     * toujours 100 (pas de pertinence pour un lookup par identifiant) : c'est le classement qui a choisi.
      */
     private List<TagInfo> fetchBestFromMusicBrainz(List<MbidCandidate> mbids) {
         TagInfo best = null;
-        double bestAcoustidScore = -1;
         int tries = Math.min(mbids.size(), 3);
-        for (int i = 0; i < tries; i++) {
+        for (int i = 0; i < tries && best == null; i++) {
             MbidCandidate candidate = mbids.get(i);
             try {
-                // Utilise mbClient.lookupRecording qui inclut TOUS les inc= nécessaires
-                // Rate-limit MB : centralisé dans MusicBrainzClient.getWithRetry(), plus besoin
-                // de pause manuelle ici même si ce client a son propre MusicBrainzClient interne.
+                // Rate-limit MB : centralisé dans MusicBrainzClient.getWithRetry().
                 TagInfo info = mbClient.lookupRecording(candidate.mbid());
                 if (info != null && !info.title.isBlank()) {
-                    if (candidate.acoustidScore() > bestAcoustidScore) {
-                        bestAcoustidScore = candidate.acoustidScore();
-                        info.acoustidConfidence = candidate.acoustidScore();
-                        best = info;
-                    }
-                    if (candidate.acoustidScore() >= 0.9) break; // confiance déjà excellente, inutile d'essayer les autres
+                    info.acoustidConfidence = candidate.acoustidScore();
+                    best = info;
                 }
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();

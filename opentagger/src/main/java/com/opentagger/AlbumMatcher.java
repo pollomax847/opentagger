@@ -262,9 +262,11 @@ public final class AlbumMatcher {
         return plainSimilarity(albumHint, m.release().album()) >= 0.85 ? 1 : 0;
     }
 
-    private static int yearDistance(Match m, int hintYear) {
-        int y = parseYear(m.release().originalYear());
-        if (y <= 0) y = parseYear(m.release().year());
+    /** L'année de CETTE édition d'abord : l'année d'origine est la même pour toutes les éditions d'un album et ne départage
+     *  donc rien (analyse 2026-12-05) ; elle ne sert que si l'édition n'a pas de date. */
+    static int yearDistance(Match m, int hintYear) {
+        int y = parseYear(m.release().year());
+        if (y <= 0) y = parseYear(m.release().originalYear());
         if (y <= 0) return Integer.MAX_VALUE;
         return hintYear > 0 ? Math.abs(y - hintYear) : y;      // sans année annoncée : la plus ancienne gagne
     }

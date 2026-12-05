@@ -193,6 +193,14 @@ public class TagInfo {
     // ce correctif, 2026-08-09).
     public double acoustidConfidence  = 0;
 
+    // « Morceau seul » (2026-12-05, comme SongKong) — PAS un tag fichier, transitoire en mémoire. Le morceau est identifié
+    // avec certitude, mais aucune parution connue ne correspond à l'album du dossier : artiste/titre/identifiants de
+    // l'enregistrement sont corrigés, l'album, les numéros de piste et le reste du contexte album sont ceux du fichier, et
+    // l'enregistrement NE RENOMME NI NE DÉPLACE le fichier (TagEnrichment.saveEntry) — sinon un album que MusicBrainz ne
+    // connaît pas s'éparpillait piste par piste dans les albums d'origine. Booléen (pas String) : les boucles réflexives
+    // sur les champs String (copie, aperçu, comparaison) ne doivent pas le traiter comme un tag.
+    public boolean songOnly = false;
+
     // Marqueur "déjà tagué par OpenTagger" écrit directement dans le fichier (tag custom
     // OT_TAGGEDDATE, date ISO — voir TagWriter), en plus du suivi par MetadataCache (SQLite
     // local). Portable et lisible par n'importe quel outil, contrairement au cache — utile si le
@@ -398,6 +406,7 @@ public class TagInfo {
             c.durationSec = this.durationSec;
             c.mbDurationSec = this.mbDurationSec;
             c.acoustidConfidence = this.acoustidConfidence;
+            c.songOnly = this.songOnly;
             for (java.lang.reflect.Field f : TagInfo.class.getFields()) {
                 if (f.getType() == String.class) f.set(c, f.get(this));
             }

@@ -85,9 +85,32 @@ public class MusicBrainzClient {
         this.preferredAlbum = album != null ? album.trim() : "";
     }
 
-    /** Désérialise une réponse Recording Search MB déjà mise en cache. */
+    /** Ce que le fichier en cours dit de lui-même (titre, artiste, durée, n° de piste…) : sert à CLASSER les résultats et à
+     *  choisir la parution (voir {@link MatchScorer}). Une instance = un fichier (TaggingWorker) ; {@code NONE} = rien. */
+    private MatchScorer.FileFacts fileFacts = MatchScorer.FileFacts.NONE;
+
+    public void setFileFacts(MatchScorer.FileFacts facts) {
+        this.fileFacts = facts == null ? MatchScorer.FileFacts.NONE : facts;
+    }
+
+    public MatchScorer.FileFacts fileFacts() { return fileFacts; }
+
+    public String preferredAlbum() { return preferredAlbum; }
+
+    /** Désérialise une réponse Recording Search MB déjà mise en cache (notes de pertinence MusicBrainz telles quelles). */
     public List<TagInfo> parseFromCache(String json) {
-        try { return parseRecordings(mapper.readTree(json)); }
+        return parseFromCache(json, "", "", false);
+    }
+
+    /** Pareil, en notant chaque résultat d'après sa ressemblance avec la requête {@code artist}/{@code title} qui l'a produit
+     *  (voir {@link #parseRecordings}). */
+    public List<TagInfo> parseFromCache(String json, String artist, String title) {
+        return parseFromCache(json, artist, title, false);
+    }
+
+    /** {@code fuzzy} : la réponse vient de {@link #searchRecordingFuzzy} (l'artiste n'y était pas exigé tel quel). */
+    public List<TagInfo> parseFromCache(String json, String artist, String title, boolean fuzzy) {
+        try { return parseRecordings(mapper.readTree(json), artist, title, !fuzzy); }
         catch (Exception e) { return List.of(); }
     }
 
@@ -144,7 +167,7 @@ public class MusicBrainzClient {
         if (response == null) return List.of();
 
         lastRawJson = response.body();
-        return parseRecordings(mapper.readTree(lastRawJson));
+        return parseRecordings(mapper.readTree(lastRawJson), artist, title, true);
     }
 
     /** Surcharge avec album pour les fichiers sans artiste mais avec release connue. */
@@ -161,7 +184,54 @@ public class MusicBrainzClient {
         if (response == null) return List.of();
 
         lastRawJson = response.body();
-        return parseRecordings(mapper.readTree(lastRawJson));
+        return parseRecordings(mapper.readTree(lastRawJson), artist, title, true);
+    }
+
+    /**
+     * Recherche TOLÉRANTE (2026-12-05, comparaison avec Picard et SongKong) : la recherche habituelle exige l'expression exacte
+     * du titre ET de l'artiste, donc une faute de frappe, un mot en plus ou en moins (« Sweet Child O Mine » / « Sweet Child
+     * o’ Mine », « Champagne Supernoova ») ne donne rien. Ici chaque mot peut différer d'une lettre, au moins un mot du titre
+     * et un mot de l'artiste doivent se retrouver, et la durée du fichier (champ {@code qdur} de MusicBrainz, en tranches de
+     * 2 s) fait remonter la version de la bonne longueur. Les résultats sont ensuite notés par leur VRAIE ressemblance avec
+     * la requête (voir {@link #parseRecordings}), jamais par la pertinence de la recherche : un résultat trop différent
+     * reste sous le seuil. Vérifié en direct : « oassis / champagne supernoova » → Oasis, Champagne Supernova (bonne durée
+     * en tête).
+     */
+    public List<TagInfo> searchRecordingFuzzy(String artist, String title, int durationSec) throws Exception {
+        String query = buildFuzzyQuery(artist, title, durationSec);
+        if (query.isBlank()) return List.of();
+        String url = mbBaseUrl() + "/recording?query="
+                + URLEncoder.encode(query, StandardCharsets.UTF_8)
+                + "&fmt=json&limit=" + Math.max(10, Config.get().num("musicbrainz.results_limit", 5))
+                + "&inc=releases+release-groups+artist-credits+isrcs+artist-rels+work-rels+labels";
+        HttpResponse<String> response = getWithRetry(url);
+        if (response == null) return List.of();
+        lastRawJson = response.body();
+        return parseRecordings(mapper.readTree(lastRawJson), artist, title, false);
+    }
+
+    /** {@code +recording:(mot~1 …) +artist:(mot~1 …) qdur:N} — mots de 4 lettres et plus tolérés à une lettre près ; vide si
+     *  le titre ou l'artiste manque (une recherche tolérante sur un seul champ ramènerait n'importe quoi). */
+    static String buildFuzzyQuery(String artist, String title, int durationSec) {
+        String t = fuzzyTerms(title), a = fuzzyTerms(artist);
+        if (t.isEmpty() || a.isEmpty()) return "";
+        String q = "+recording:(" + t + ") +artist:(" + a + ")";
+        if (durationSec > 0) q += " qdur:" + (durationSec / 2);
+        return q;
+    }
+
+    private static String fuzzyTerms(String s) {
+        if (s == null) return "";
+        String n = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+", "")
+                .toLowerCase(java.util.Locale.ROOT);
+        List<String> out = new ArrayList<>();
+        for (String w : n.split("[^\\p{L}\\p{N}]+")) {
+            if (w.isEmpty()) continue;
+            if (w.equals("and") || w.equals("or") || w.equals("not")) continue;   // opérateurs Lucene
+            out.add(w.length() >= 4 ? w + "~1" : w);
+            if (out.size() >= 10) break;
+        }
+        return String.join(" ", out);
     }
 
     private String buildQuery(String artist, String title) {
@@ -173,7 +243,13 @@ public class MusicBrainzClient {
         if (!title.isBlank())  parts.add("recording:\"" + escapeLucene(title)  + "\"");
         if (!artist.isBlank()) parts.add("artist:\""    + escapeLucene(artist) + "\"");
         if (!album.isBlank())  parts.add("release:\""   + escapeLucene(album)  + "\"");
-        return String.join(" AND ", parts);
+        if (parts.isEmpty()) return "";
+        // Durée du fichier en terme FACULTATIF (2026-12-05, comme Picard) : mêmes résultats, mais la version de la bonne
+        // durée passe en tête. Vérifié en direct : « Oasis / Wonderwall » sans durée → lives de 222 à 302 s en tête (la
+        // version studio n'était même pas dans les 5 premiers) ; avec qdur → la version de 258 s en tête.
+        String q = String.join(" AND ", parts);
+        if (fileFacts.durationSec() > 0) q += " qdur:" + (fileFacts.durationSec() / 2);
+        return q;
     }
 
     /** Échappe les caractères spéciaux Lucene (requis par l'API MB). */
@@ -337,9 +413,30 @@ public class MusicBrainzClient {
         return null;
     }
 
-    private List<TagInfo> parseRecordings(JsonNode root) {
+    /**
+     * Résultats d'une recherche d'enregistrements.
+     *
+     * <p>Note (2026-12-05) : jusqu'ici {@code score} était la pertinence de la recherche MusicBrainz, ramenée à 100 pour le
+     * premier résultat quel qu'il soit — « Angel of Harlem » pour la requête « U2 / Angel » sortait à 100, et le seuil
+     * d'acceptation (90) ne filtrait presque rien. Quand la requête est connue, la note est maintenant la RESSEMBLANCE du
+     * résultat avec elle (titre principal et artiste principal, voir {@link MatchScorer#identity}) ; sans artiste dans la
+     * requête, elle ne peut que baisser la note MusicBrainz, jamais l'augmenter.
+     *
+     * <p>{@code artistRequired} : la recherche EXACTE exige déjà l'artiste tel quel (nom crédité compris : « P!nk » trouvé
+     * par « Pink », un nom non latin trouvé par sa forme créditée) — l'artiste y compte donc pour acquis, seul le titre est
+     * jugé. La recherche tolérante, elle, n'exige qu'un mot approchant : l'artiste y est jugé aussi.
+     *
+     * <p>Ordre : la note d'abord (le seuil d'acceptation et la boucle de durée de TaggingWorker comptent dessus), puis, à
+     * note égale, la ressemblance avec le FICHIER (titre complet, durée, album, n° de piste…) : parmi plusieurs versions d'un
+     * même morceau, celle de la bonne durée passe devant.
+     */
+    private List<TagInfo> parseRecordings(JsonNode root, String queryArtist, String queryTitle, boolean artistRequired) {
         List<TagInfo> results = new ArrayList<>();
+        List<Double> fits = new ArrayList<>();
         boolean onlyOfficial = Config.get().bool("musicbrainz.only_official", true);
+        MatchScorer.Prefs prefs = MatchScorer.Prefs.fromConfig();
+        boolean rescore = queryTitle != null && !queryTitle.isBlank();
+        boolean artistKnown = queryArtist != null && !queryArtist.isBlank();
 
         for (JsonNode rec : root.path("recordings")) {
             TagInfo info = new TagInfo();
@@ -398,9 +495,26 @@ public class MusicBrainzClient {
             // Relations (compositeur, producteur, parolier…) si inclus dans la réponse
             extractRelations(rec.path("relations"), info);
 
+            if (rescore) {
+                double like = artistKnown && artistRequired
+                        ? MatchScorer.identityArtistGiven(queryTitle, info.title)
+                        : MatchScorer.identity(queryTitle, queryArtist, info.title, info.artist);
+                int likeness = (int) Math.round(100 * like);
+                info.score = artistKnown ? likeness : Math.min(info.score, likeness);
+            }
+            fits.add(MatchScorer.pairFit(fileFacts, info.title, info.artist, info.mbDurationSec, preferredAlbum,
+                    chosen == null ? null : MatchScorer.fromMbRelease(chosen), prefs));
             results.add(info);
         }
-        return results;
+        Integer[] order = new Integer[results.size()];
+        for (int i = 0; i < order.length; i++) order[i] = i;
+        java.util.Arrays.sort(order, (x, y) -> {      // tri stable : l'ordre MusicBrainz départage le reste
+            int c = Integer.compare(results.get(y).score, results.get(x).score);
+            return c != 0 ? c : Double.compare(fits.get(y), fits.get(x));
+        });
+        List<TagInfo> sorted = new ArrayList<>(results.size());
+        for (Integer i : order) sorted.add(results.get(i));
+        return sorted;
     }
 
     private void extractSecondaryTypes(JsonNode release, TagInfo info) {
@@ -546,30 +660,22 @@ public class MusicBrainzClient {
     }
 
     /**
-     * Sélectionne la meilleure release parmi la liste, avec scoring multicritères (comme Picard) :
-     *  - Statut Official : +100 pts ; non-Bootleg : +10 pts
-     *  - Pays préféré : +(N - rang) × 10 pts  (1er pays préféré = N×10, 2e = (N-1)×10, etc.)
-     *  - Format préféré : +(N - rang) × 5 pts  (CD=1er = N×5, etc.)
+     * Parution retenue pour un enregistrement, parmi celles que MusicBrainz renvoie avec lui. Filtres de l'utilisateur
+     * d'abord (officielles seulement, types admis/exclus), puis une note {@link MatchScorer#releaseChoice} : nom d'album
+     * annoncé par les tags ou le dossier, statut officiel, préférences pays/support/type, et — nouveau le 2026-12-05 — ce
+     * que dit le FICHIER : nombre de pistes du disque, numéro de piste, année. Avant, à nom d'album égal, une compilation de
+     * 40 titres pouvait l'emporter sur l'album de 12 pistes d'où vient le fichier (piste 3/12, 1995) par le seul ordre de la
+     * réponse. À égalité, la date départage ({@link #preferByYear}).
      */
-    // Choix d'échelle pour ramener le score composite pondéré 0.0–1.0 de ReleaseMatcher (pays/
-    // format/type de release, façon Picard) dans le même ordre de grandeur que les bonus additifs
-    // déjà en place ci-dessous (statut officiel ±100, nom d'album préféré ±300/80) — PAS une
-    // prétention de parité numérique exacte avec les scores de Picard (échelles fondamentalement
-    // différentes : les leurs sont multipliés par le score de recherche MB, les nôtres s'ajoutent
-    // à un score à part).
-    private static final int PREFERENCE_SCALE = 100;
-
     private JsonNode findBestRelease(JsonNode releases, boolean onlyOfficial) {
         if (!releases.isArray() || releases.isEmpty()) return null;
 
-        String[]  preferredCountries  = Config.get().preferredCountries();
-        String[]  preferredFormats    = Config.get().preferredFormats();
         String[]  allowedPrimary      = Config.get().allowedPrimaryTypes();
         String[]  excludedSecondary   = Config.get().excludedSecondaryTypes();
-        java.util.Map<String, Double> releaseTypeScores = Config.get().releaseTypeScores();
+        MatchScorer.Prefs prefs       = MatchScorer.Prefs.fromConfig();
 
         JsonNode best      = null;
-        int      bestScore = Integer.MIN_VALUE;
+        double   bestScore = Double.NEGATIVE_INFINITY;
 
         for (JsonNode r : releases) {
             String status  = JsonText.of(r.path("status"), "");
@@ -598,47 +704,11 @@ public class MusicBrainzClient {
                 if (excluded) continue;
             }
 
-            int score = 0;
-            if ("Official".equalsIgnoreCase(status)) score += 100;
-            else if (!"Bootleg".equalsIgnoreCase(status)) score += 10;
+            double score = MatchScorer.releaseChoice(fileFacts, preferredAlbum, MatchScorer.fromMbRelease(r), prefs);
 
-            // Préférences pays/format/type de release — score composite pondéré façon Picard
-            // (ReleaseMatcher.combinePreferences, poids réels FILE_COMPARISON_WEIGHTS
-            // ['preferences']) au lieu de 3 bonus indépendants sans lien entre eux. Le type de
-            // release (Album/Compilation/Live...) n'était pas scoré du tout avant ce fix (seulement
-            // filtré en tout-ou-rien via allowedPrimary/excludedSecondary ci-dessus) — neutre par
-            // défaut (0.5 partout) tant que releases.type_scores n'est pas configuré.
-            String country = JsonText.of(r.path("country"), "").trim();
-            List<String> mediaFormats = new ArrayList<>();
-            JsonNode media = r.path("media");
-            if (media.isArray()) for (JsonNode m : media) mediaFormats.add(JsonText.of(m.path("format"), "").trim());
-            String primaryType = JsonText.of(r.path("release-group").path("primary-type"), "").trim();
-            List<String> secondaryTypesForScore = new ArrayList<>();
-            JsonNode secTypesForScore = r.path("release-group").path("secondary-types");
-            if (secTypesForScore.isArray()) for (JsonNode st : secTypesForScore) secondaryTypesForScore.add(st.asText());
-
-            double preferenceScore = ReleaseMatcher.combinePreferences(
-                    country, preferredCountries, mediaFormats, preferredFormats,
-                    primaryType, secondaryTypesForScore, releaseTypeScores);
-            score += (int) Math.round(preferenceScore * PREFERENCE_SCALE);
-
-            // Bonus album préféré — fort bonus si le nom d'album MB correspond à l'indice
-            // fourni (tag existant ou nom de dossier iTunes). Permet de préférer la release
-            // compilation quand le fichier vient d'un dossier "100 Club Hits Edition 2022".
-            if (!preferredAlbum.isBlank()) {
-                String mbAlbum = JsonText.of(r.path("title"), "").trim();
-                if (!mbAlbum.isBlank()) {
-                    String normMb   = normalizeAlbumName(mbAlbum);
-                    String normPref = normalizeAlbumName(preferredAlbum);
-                    if (normMb.equals(normPref))              score += 300; // correspondance exacte
-                    else if (normMb.contains(normPref)
-                          || normPref.contains(normMb))       score += 80;  // correspondance partielle
-                }
-            }
-
-            if (best == null || score > bestScore) {
+            if (best == null || score > bestScore + 1e-9) {
                 bestScore = score; best = r;
-            } else if (score == bestScore) {
+            } else if (Math.abs(score - bestScore) <= 1e-9) {
                 // Départage par date à égalité stricte de score — écart trouvé vs OneTagger
                 // (crates/onetagger-tagger/src/lib.rs: sort_tracks, MultipleMatchesSort::
                 // {Oldest,Newest}, analyse du code source cloné 2026-09-18) : sans ce tie-break,
@@ -679,13 +749,16 @@ public class MusicBrainzClient {
         JsonNode media = release.path("media");
         if (!media.isArray() || media.isEmpty()) return;
 
-        // discTotal = nombre de médias (disques)
-        int discCount = media.size();
+        // discTotal = nombre de médias (disques). Une RECHERCHE ne renvoie que le disque qui contient le morceau : le nombre
+        // total de disques y est dans « count » (vérifié en direct le 2026-12-05 : « Stop the Clocks », count=3, seul le
+        // disque 3 listé) — sans lui, le n° de disque d'une parution multi-disques trouvée par recherche n'était jamais écrit.
+        int discCount = Math.max(media.size(), release.path("count").asInt(0));
         if (discCount > 1) info.discTotal = String.valueOf(discCount);
 
-        // Trouver le média qui contient la piste cherchée
+        // Trouver le média qui contient la piste cherchée (« track » dans une recherche, « tracks » dans un lookup inc=media)
         for (JsonNode medium : media) {
             JsonNode tracks = medium.path("track");
+            if (!tracks.isArray() || tracks.isEmpty()) tracks = medium.path("tracks");
             if (tracks.isArray() && !tracks.isEmpty()) {
                 // trackTotal du medium courant
                 int tc = medium.path("track-count").asInt(0);
@@ -1044,7 +1117,7 @@ public class MusicBrainzClient {
         // méthode (comme lookupRelease(), qui ne l'a jamais eu non plus) — pas un problème nouveau,
         // juste pas rattrapable ici sans casser l'appel entier pour tout le reste.
         String url = mbBaseUrl() + "/recording/" + mbid.trim()
-                + "?fmt=json&inc=releases+artist-credits+release-groups+isrcs"
+                + "?fmt=json&inc=releases+media+artist-credits+release-groups+isrcs"
                 + (mbGenres ? "+genres" : "")
                 + "+artist-rels+recording-rels+work-rels";
 
@@ -1095,9 +1168,10 @@ public class MusicBrainzClient {
             extractReleaseDetails(chosen, info);
             extractMediaInfo(chosen, info);
 
-            // MB ne retourne pas media.track dans /recording?inc=releases (contrairement à la recherche).
-            // Si track est toujours vide, chercher la position exacte via lookupRelease.
-            if (info.track.isBlank() && !info.releaseMbid.isBlank()) {
+            // Avec inc=media (2026-12-05, pour noter les parutions d'après le n° de piste et le nombre de pistes du fichier),
+            // le lookup donne bien la piste, mais seulement le disque qui la contient : le nombre de disques (et donc le n°
+            // de disque d'un double album) vient toujours de la parution complète — même requête qu'avant, en cache de session.
+            if (!info.releaseMbid.isBlank()) {
                 fillTrackPositionFromRelease(info.recordingMbid, info.releaseMbid, info);
             }
 
@@ -1580,15 +1654,6 @@ public class MusicBrainzClient {
      * Utilisé en fallback quand un titre n'est pas dans MB (démo, bootleg) :
      * on récupère au moins l'artistMbid pour la pochette (FanArt/CAA).
      */
-    /** Normalise un nom d'album pour comparaison : minuscules, sans ponctuation, sans espaces superflus. */
-    private static String normalizeAlbumName(String s) {
-        if (s == null) return "";
-        return s.toLowerCase()
-                .replaceAll("[^a-z0-9\\u00e0-\\u024f]", " ") // garde lettres + diacritiques
-                .replaceAll("\\s+", " ")
-                .trim();
-    }
-
     public String searchArtistMbid(String artistName) throws Exception {
         if (artistName == null || artistName.isBlank()) return "";
         String url = mbBaseUrl() + "/artist?query=artist:"

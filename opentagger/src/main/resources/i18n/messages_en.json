@@ -2247,5 +2247,13 @@
   "Effacés": "Deleted",
   "(aperçu)": "(preview)",
   "Dossier ou fichier": "Folder or file",
-  "Score": "Score"
+  "Score": "Score",
+  "  morceau seul : fichier laissé dans son dossier, pas de renommage": "  song only: file left in its folder, not renamed",
+  "  Album entier ✓ (vote des empreintes) « %s » : la parution « %s » [%s] contient %d des %d fichiers du dossier": "  Whole album ✓ (fingerprint vote) \"%s\": release \"%s\" [%s] holds %d of the %d files of the folder",
+  "  Album entier — « %s » : les empreintes des fichiers ne désignent pas une même parution": "  Whole album — \"%s\": the files' fingerprints do not point to one release",
+  "  Album entier — vote des empreintes impossible : %s": "  Whole album — fingerprint vote failed: %s",
+  "  morceau seul : album « %s » du fichier gardé — aucune parution connue de cet album ne contient « %s » (trouvé sur « %s »)": "  song only: the file's album \"%s\" kept — no known release of this album holds \"%s\" (found on \"%s\")",
+  "  AcoustID ambigu : %s → autres méthodes": "  AcoustID ambiguous: %s → other methods",
+  "  MB recherche tolérante: '%s' / '%s'": "  MB tolerant search: '%s' / '%s'",
+  "  MB recherche tolérante → %s – %s (note %s)": "  MB tolerant search → %s – %s (score %s)"
 }

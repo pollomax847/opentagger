@@ -1,0 +1,289 @@
+package com.opentagger;
+
+import com.fasterxml.jackson.databind.JsonNode;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * Note de ressemblance entre un candidat (un enregistrement et une de ses parutions) et ce que le fichier dit de lui-même.
+ *
+ * <p>Pourquoi (analyse du 2026-12-05, comparaison avec Picard et SongKong) : jusqu'ici OpenTagger choisissait un candidat
+ * sans le comparer au fichier. La « note » d'un résultat MusicBrainz était la pertinence de la recherche (souvent 100 même
+ * pour un mauvais titre), celle d'un résultat AcoustID valait toujours 100, et parmi les enregistrements qu'une même empreinte
+ * désigne (original, live, remix… ou parfois un tout autre morceau) on prenait celui qui avait le plus de soumissions. La
+ * parution, elle, se choisissait sur le statut officiel, les préférences et le nom d'album, sans regarder le nombre de pistes,
+ * le numéro de piste ni l'année. Picard additionne plusieurs ressemblances pondérées (titre, artiste, durée, album, numéros,
+ * année, préférences) et ignore celles que le fichier ne renseigne pas ; on fait de même ici.
+ *
+ * <p>Écrit de façon indépendante : la logique est décrite ici, les poids et les seuils sont les nôtres (Picard est sous GPL,
+ * OpenTagger sous MIT — aucune ligne reprise).
+ */
+public final class MatchScorer {
+
+    private MatchScorer() {}
+
+    /** Ce que le fichier annonce (vide ou 0 = inconnu, la ressemblance correspondante est alors ignorée). */
+    public record FileFacts(String title, String artist, String album, int durationSec,
+                            int trackNo, int trackTotal, int discNo, int year) {
+        public static final FileFacts NONE = new FileFacts("", "", "", 0, 0, 0, 0, 0);
+
+        public FileFacts {
+            title  = title  == null ? "" : title.trim();
+            artist = artist == null ? "" : artist.trim();
+            album  = album  == null ? "" : album.trim();
+        }
+
+        /** Le fichier dit-il QUEL morceau il est (titre ou artiste) ? Sinon seules la durée et les préférences départagent. */
+        public boolean hasIdentity() { return !title.isBlank() || !artist.isBlank(); }
+    }
+
+    /** Une parution telle que la décrit une réponse MusicBrainz ou AcoustID (0 / vide = inconnu). */
+    public record ReleaseFacts(String id, String title, String status, String country, List<String> formats,
+                               String primaryType, List<String> secondaryTypes, int year,
+                               int trackCount, int trackNo, int discNo) {}
+
+    /** Préférences de l'utilisateur pour départager des parutions (pays, supports, types). */
+    public record Prefs(String[] countries, String[] formats, Map<String, Double> typeScores) {
+        public static final Prefs NONE = new Prefs(new String[0], new String[0], Map.of());
+
+        public static Prefs fromConfig() {
+            Config c = Config.get();
+            return new Prefs(c.preferredCountries(), c.preferredFormats(), c.releaseTypeScores());
+        }
+    }
+
+    // ── Poids ───────────────────────────────────────────────────────────────────────────────────────
+
+    // Candidat complet (enregistrement + parution) : ce qui dit « c'est ce morceau » pèse le plus, puis la durée.
+    static final double W_TITLE = 13, W_ARTIST = 4, W_LENGTH = 10;
+    static final double W_ALBUM = 5, W_TRACK_NO = 4, W_TRACK_COUNT = 4, W_YEAR = 4, W_STATUS = 2, W_PREFS = 3;
+
+    // Choix d'une parution pour UN enregistrement déjà choisi : l'album annoncé par le fichier ou le dossier d'abord
+    // (comme avant : +300 pour le même nom d'album), puis le statut officiel, puis le reste.
+    static final double R_ALBUM = 12, R_STATUS = 8, R_PREFS = 5, R_TRACK_COUNT = 4, R_TRACK_NO = 4, R_YEAR = 3;
+
+    // ── Ressemblances élémentaires (0 = rien à voir, 1 = identique) ──────────────────────────────────
+
+    private static final Pattern BRACKETS = Pattern.compile("\\s*[(\\[][^)\\]]*[)\\]]");
+    private static final Pattern FEAT_TAIL = Pattern.compile("(?i)\\s+(feat\\.?|ft\\.?|featuring)\\s+.*$");
+    private static final Pattern DASH_TAIL = Pattern.compile("\\s+-\\s+.*$");
+    private static final Pattern ARTIST_JOIN = Pattern.compile(
+            "(?i)\\s*(?:[(\\[]\\s*)?(?:\\bfeat\\.?|\\bft\\.?|\\bfeaturing\\b|\\bwith\\b|\\bvs\\.?|\\bx\\b|\\band\\b|&|,|/|;)\\s.*$");
+
+    /** Titre principal : sans parenthèses ni crochets, sans « feat. … », sans « - version » final. */
+    public static String coreTitle(String t) {
+        if (t == null) return "";
+        String s = BRACKETS.matcher(t).replaceAll(" ");
+        s = FEAT_TAIL.matcher(s).replaceAll("");
+        s = DASH_TAIL.matcher(s).replaceAll("");
+        s = s.replaceAll("\\s{2,}", " ").trim();
+        return s.isEmpty() ? t.trim() : s;
+    }
+
+    /** Artiste principal : avant « feat. », « & », « , », « x », « vs », « with », « and ». */
+    public static String leadArtist(String a) {
+        if (a == null) return "";
+        String s = ARTIST_JOIN.matcher(a.trim()).replaceAll("").trim();
+        return s.isEmpty() ? a.trim() : s;
+    }
+
+    private static double sim(String a, String b) {
+        String na = AlbumMatcher.norm(a), nb = AlbumMatcher.norm(b);
+        if (na.isEmpty() || nb.isEmpty()) return 0;
+        if (na.equals(nb)) return 1;
+        return TrackMatcher.titleSimilarity(na, nb);
+    }
+
+    /** Même morceau ? Le titre principal suffit (« Titanium (feat. Sia) » = « Titanium ») : sert à ACCEPTER un candidat. */
+    public static double titleScore(String fileTitle, String candTitle) {
+        return Math.max(sim(fileTitle, candTitle), sim(coreTitle(fileTitle), coreTitle(candTitle)));
+    }
+
+    /** Pour CLASSER les versions d'un même morceau : le titre complet (« (live) », « (radio edit) ») passe devant. */
+    static double titleRank(String fileTitle, String candTitle) {
+        return Math.max(sim(fileTitle, candTitle), 0.9 * sim(coreTitle(fileTitle), coreTitle(candTitle)));
+    }
+
+    /** Même artiste ? L'artiste principal suffit (« David Guetta feat. Sia » = « David Guetta »). */
+    public static double artistScore(String fileArtist, String candArtist) {
+        return Math.max(sim(fileArtist, candArtist), sim(leadArtist(fileArtist), leadArtist(candArtist)));
+    }
+
+    /** 1 jusqu'à 3 s d'écart, puis décroît jusqu'à 0 à 30 s. */
+    public static double lengthScore(int fileSec, int candSec) {
+        int d = Math.abs(fileSec - candSec);
+        if (d <= 3) return 1;
+        if (d >= 30) return 0;
+        return 1 - (d - 3) / 27.0;
+    }
+
+    /** Même album ? 1 = même nom, 0,9 = même nom à l'édition près (« (Deluxe) ») ou nom de dossier tronqué. */
+    public static double albumScore(String hint, String releaseTitle) {
+        String a = AlbumMatcher.norm(hint), b = AlbumMatcher.norm(releaseTitle);
+        if (a.isEmpty() || b.isEmpty()) return 0;
+        if (a.equals(b)) return 1;
+        String ab = AlbumMatcher.norm(AlbumMatcher.withoutBrackets(hint)), bb = AlbumMatcher.norm(AlbumMatcher.withoutBrackets(releaseTitle));
+        if (!ab.isEmpty() && ab.equals(bb)) return 0.9;
+        String shorter = a.length() <= b.length() ? a : b, longer = shorter == a ? b : a;
+        if (shorter.length() >= 12 && longer.startsWith(shorter)) return 0.9;
+        double s = Math.max(TrackMatcher.titleSimilarity(a, b), ab.isEmpty() || bb.isEmpty() ? 0 : TrackMatcher.titleSimilarity(ab, bb));
+        return Math.min(s, 0.85);
+    }
+
+    static double yearScore(int fileYear, int releaseYear) {
+        if (releaseYear <= 0) return 0.3;
+        int d = Math.abs(fileYear - releaseYear);
+        return d == 0 ? 1 : d == 1 ? 0.8 : d <= 3 ? 0.5 : 0.1;
+    }
+
+    /** Le nombre de pistes du disque (TRACKTOTAL est par disque dans les tags) : égal = 1, proche = moins, éloigné = 0. */
+    static double trackCountScore(int fileTotal, int releaseCount) {
+        if (releaseCount <= 0) return 0.5;
+        if (fileTotal == releaseCount) return 1;
+        int d = Math.abs(fileTotal - releaseCount);
+        return 0.7 * Math.max(0, 1 - d / (double) Math.max(3, fileTotal));
+    }
+
+    static double trackNoScore(int fileTrack, int fileDisc, ReleaseFacts r) {
+        if (r.trackNo() <= 0) return 0.5;
+        boolean discOk = fileDisc <= 0 || r.discNo() <= 0 || fileDisc == r.discNo();
+        return fileTrack == r.trackNo() && discOk ? 1 : 0;
+    }
+
+    static double statusScore(String status) {
+        if (status == null || status.isBlank()) return 0.5;
+        return switch (status.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "official" -> 1;
+            case "promotion" -> 0.6;
+            case "bootleg" -> 0;
+            default -> 0.4;
+        };
+    }
+
+    static double preferenceScore(ReleaseFacts r, Prefs p) {
+        if (p == null) p = Prefs.NONE;
+        return ReleaseMatcher.combinePreferences(r.country(), p.countries(), r.formats() == null ? List.of() : r.formats(),
+                p.formats(), r.primaryType(), r.secondaryTypes() == null ? List.of() : r.secondaryTypes(), p.typeScores());
+    }
+
+    // ── Notes composées ───────────────────────────────────────────────────────────────────────────────
+
+    /** Le candidat est-il le morceau cherché (titre et artiste seulement) ? Sert de note d'acceptation, 0..1. */
+    public static double identity(String queryTitle, String queryArtist, String title, String artist) {
+        List<double[]> parts = new ArrayList<>(2);
+        if (queryTitle != null && !queryTitle.isBlank()) parts.add(new double[]{ titleScore(queryTitle, title), W_TITLE });
+        if (queryArtist != null && !queryArtist.isBlank()) parts.add(new double[]{ artistScore(queryArtist, artist), W_ARTIST });
+        return TrackMatcher.linearCombination(parts);
+    }
+
+    /** Comme {@link #identity}, quand l'artiste est déjà garanti par la recherche elle-même (recherche exacte). */
+    public static double identityArtistGiven(String queryTitle, String title) {
+        if (queryTitle == null || queryTitle.isBlank()) return 1;
+        return TrackMatcher.linearCombination(List.of(new double[]{ titleScore(queryTitle, title), W_TITLE }, new double[]{ 1, W_ARTIST }));
+    }
+
+    /**
+     * Note d'une parution pour un enregistrement déjà choisi. Les ressemblances que le FICHIER ne renseigne pas sont omises
+     * (même jeu de critères pour toutes les parutions comparées) ; une donnée manquante côté parution vaut une note neutre.
+     */
+    public static double releaseChoice(FileFacts f, String albumHint, ReleaseFacts r, Prefs p) {
+        if (f == null) f = FileFacts.NONE;
+        List<double[]> parts = new ArrayList<>(6);
+        if (albumHint != null && !albumHint.isBlank()) parts.add(new double[]{ albumScore(albumHint, r.title()), R_ALBUM });
+        parts.add(new double[]{ statusScore(r.status()), R_STATUS });
+        parts.add(new double[]{ preferenceScore(r, p), R_PREFS });
+        if (f.trackTotal() > 0) parts.add(new double[]{ trackCountScore(f.trackTotal(), r.trackCount()), R_TRACK_COUNT });
+        if (f.trackNo() > 0) parts.add(new double[]{ trackNoScore(f.trackNo(), f.discNo(), r), R_TRACK_NO });
+        if (f.year() > 0) parts.add(new double[]{ yearScore(f.year(), r.year()), R_YEAR });
+        return TrackMatcher.linearCombination(parts);
+    }
+
+    /**
+     * Note d'un candidat complet (enregistrement + parution, {@code r} peut être {@code null}) par rapport au fichier.
+     * Sert à CLASSER : les enregistrements d'une empreinte AcoustID, ou les résultats d'une recherche MusicBrainz.
+     */
+    public static double pairFit(FileFacts f, String title, String artist, int lengthSec, String albumHint, ReleaseFacts r, Prefs p) {
+        if (f == null) f = FileFacts.NONE;
+        List<double[]> parts = new ArrayList<>(10);
+        if (!f.title().isBlank()) parts.add(new double[]{ titleRank(f.title(), title), W_TITLE });
+        if (!f.artist().isBlank()) parts.add(new double[]{ artistScore(f.artist(), artist), W_ARTIST });
+        if (f.durationSec() > 0 && lengthSec > 0) parts.add(new double[]{ lengthScore(f.durationSec(), lengthSec), W_LENGTH });
+        if (r != null) {
+            if (albumHint != null && !albumHint.isBlank()) parts.add(new double[]{ albumScore(albumHint, r.title()), W_ALBUM });
+            if (f.trackNo() > 0) parts.add(new double[]{ trackNoScore(f.trackNo(), f.discNo(), r), W_TRACK_NO });
+            if (f.trackTotal() > 0) parts.add(new double[]{ trackCountScore(f.trackTotal(), r.trackCount()), W_TRACK_COUNT });
+            if (f.year() > 0) parts.add(new double[]{ yearScore(f.year(), r.year()), W_YEAR });
+            parts.add(new double[]{ statusScore(r.status()), W_STATUS });
+            parts.add(new double[]{ preferenceScore(r, p), W_PREFS });
+        }
+        return TrackMatcher.linearCombination(parts);
+    }
+
+    // ── Lecture des réponses ──────────────────────────────────────────────────────────────────────────
+
+    /** Parution d'une réponse MusicBrainz (recherche d'enregistrement, ou lookup avec inc=releases+media). */
+    public static ReleaseFacts fromMbRelease(JsonNode rel) {
+        List<String> formats = new ArrayList<>();
+        int trackCount = 0, trackNo = 0, discNo = 0;
+        for (JsonNode m : rel.path("media")) {
+            String fmt = JsonText.of(m.path("format"), "").trim();
+            if (!fmt.isBlank()) formats.add(fmt);
+            if (trackCount == 0) trackCount = m.path("track-count").asInt(0);
+            JsonNode tracks = m.path("track").isArray() && !m.path("track").isEmpty() ? m.path("track") : m.path("tracks");
+            if (trackNo == 0 && tracks.isArray() && !tracks.isEmpty()) {
+                JsonNode t = tracks.get(0);
+                trackNo = t.path("position").asInt(0);
+                if (trackNo == 0 && m.has("track-offset")) trackNo = m.path("track-offset").asInt(-1) + 1;
+                if (trackNo == 0) trackNo = parsePositiveInt(JsonText.of(t.path("number"), ""));
+                discNo = m.path("position").asInt(0);
+            }
+        }
+        if (trackCount == 0) trackCount = rel.path("track-count").asInt(0);
+        JsonNode rg = rel.path("release-group");
+        List<String> secondary = new ArrayList<>();
+        for (JsonNode s : rg.path("secondary-types")) secondary.add(s.asText());
+        return new ReleaseFacts(JsonText.of(rel.path("id"), "").trim(), JsonText.of(rel.path("title"), "").trim(),
+                JsonText.of(rel.path("status"), "").trim(), JsonText.of(rel.path("country"), "").trim(), formats,
+                JsonText.of(rg.path("primary-type"), "").trim(), secondary, yearOf(JsonText.of(rel.path("date"), "")),
+                trackCount, trackNo, discNo);
+    }
+
+    /** Parution d'une réponse AcoustID (meta=releasegroups+releases+tracks) : {@code rg} est son groupe de parutions. */
+    public static ReleaseFacts fromAcoustIdRelease(JsonNode rg, JsonNode rel) {
+        List<String> formats = new ArrayList<>();
+        int trackCount = 0, trackNo = 0, discNo = 0;
+        for (JsonNode m : rel.path("mediums")) {
+            String fmt = JsonText.of(m.path("format"), "").trim();
+            if (!fmt.isBlank()) formats.add(fmt);
+            JsonNode tracks = m.path("tracks");
+            if (trackNo == 0 && tracks.isArray() && !tracks.isEmpty()) {
+                trackNo = tracks.get(0).path("position").asInt(0);
+                discNo = m.path("position").asInt(0);
+                trackCount = m.path("track_count").asInt(0);
+            }
+        }
+        if (trackCount == 0) trackCount = rel.path("track_count").asInt(0);
+        List<String> secondary = new ArrayList<>();
+        for (JsonNode s : rg.path("secondarytypes")) secondary.add(s.asText());
+        String title = JsonText.of(rel.path("title"), "").trim();
+        if (title.isBlank()) title = JsonText.of(rg.path("title"), "").trim();   // AcoustID n'écrit le titre que s'il diffère du groupe
+        return new ReleaseFacts(JsonText.of(rel.path("id"), "").trim(), title, "", JsonText.of(rel.path("country"), "").trim(),
+                formats, JsonText.of(rg.path("type"), "").trim(), secondary, rel.path("date").path("year").asInt(0),
+                trackCount, trackNo, discNo);
+    }
+
+    static int yearOf(String date) {
+        if (date == null || date.length() < 4) return 0;
+        return parsePositiveInt(date.substring(0, 4));
+    }
+
+    static int parsePositiveInt(String s) {
+        if (s == null) return 0;
+        String d = s.trim();
+        if (d.isEmpty() || !d.chars().allMatch(Character::isDigit) || d.length() > 6) return 0;
+        return Integer.parseInt(d);
+    }
+}

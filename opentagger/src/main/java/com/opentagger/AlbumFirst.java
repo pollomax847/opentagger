@@ -389,7 +389,7 @@ public final class AlbumFirst {
     // ── Garde-fous ────────────────────────────────────────────────────────────────────────────────────
 
     /** Même album, éditions comprises : « 1989 » = « 1989 (Deluxe) », noms de dossier tronqués acceptés. */
-    static boolean albumNameAgrees(String hint, String releaseTitle) {
+    public static boolean albumNameAgrees(String hint, String releaseTitle) {
         String a = AlbumMatcher.norm(AlbumMatcher.withoutBrackets(hint)), b = AlbumMatcher.norm(AlbumMatcher.withoutBrackets(releaseTitle));
         if (a.isEmpty() || b.isEmpty()) return false;
         if (a.equals(b)) return true;

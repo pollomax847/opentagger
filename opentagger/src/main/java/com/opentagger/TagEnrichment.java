@@ -350,7 +350,11 @@ public final class TagEnrichment {
         Path finalPath = fichier.toPath();
         String renameError = null;
         Path duplicateOf = null;
-        if (maskIndex >= 0) {
+        // « Morceau seul » (TagInfo.songOnly) : l'album du fichier est gardé faute de parution connue — le renommage par
+        // masque le rangerait ailleurs que dans son dossier d'album, piste par piste. On n'y touche donc pas.
+        if (maskIndex >= 0 && ti.songOnly && log != null)
+            log.accept(I18n.t("  morceau seul : fichier laissé dans son dossier, pas de renommage"));
+        if (maskIndex >= 0 && !ti.songOnly) {
             try {
                 Path curPath   = fichier.toPath();
                 Path oldParent = curPath.getParent();

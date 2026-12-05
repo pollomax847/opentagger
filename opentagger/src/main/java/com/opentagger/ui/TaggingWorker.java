@@ -458,7 +458,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // parallélisme réel à peu de chose près à du séquentiel sur une grosse bibliothèque
         // (trouvé en direct via jstack, plusieurs threads BLOCKED sur le même moniteur).
         try (MetadataCache taskCache = new MetadataCache()) {
-            processEntry(entry, step, new MusicBrainzClient(), new AcoustIdClient(), new LastFmClient(), taskCache);
+            // Un seul client MusicBrainz pour le fichier, partagé avec AcoustID : l'indice d'album et les faits du fichier
+            // (findTags) servent aussi au choix de la parution d'une piste reconnue par empreinte (2026-12-05).
+            MusicBrainzClient taskMb = new MusicBrainzClient();
+            processEntry(entry, step, taskMb, new AcoustIdClient(taskMb), new LastFmClient(), taskCache);
         }
 
         // Si annulé pendant processEntry, remettre l'entrée en attente
@@ -717,10 +720,14 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             }
 
             log(I18n.t("  findTags..."));
+            final boolean forcedRun = entry.forceReidentify;
             List<TagInfo> results = findTags(fichier, searchTags, entry.forceReidentify, entry.bandcampOnly, mb, acoustId, lastFm, cache, groupKey);
             entry.forceReidentify = false;
             entry.bandcampOnly    = false;
             mb.setPreferredAlbum(""); // reset après findTags — clusterAlbums ne doit pas en bénéficier
+            // Idem pour les faits du fichier (MatchScorer), sauf la durée (mesurée sur l'audio) : elle sert encore à chercher
+            // la bonne version du morceau plus bas (findVersionWithDuration).
+            mb.setFileFacts(new MatchScorer.FileFacts("", "", "", entry.current != null ? entry.current.durationSec : 0, 0, 0, 0, 0));
             log(I18n.t("  findTags → %s résultat(s)%s", results.size(),
                 results.isEmpty() ? "" : " score=" + results.get(0).score));
 
@@ -971,7 +978,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // piste gagne : au pire quelques pistes suivent l'un ou l'autre choix si deux pistes du
             // même groupe sont traitées en parallèle et trouvent chacune une release différente, tous
             // deux déjà validés individuellement — jamais pire que le comportement sans épinglage.
-            if (Config.get().discIdMatchingEnabled() && !best.releaseMbid.isBlank()) {
+            // Une piste qui finira « morceau seul » (voir plus bas) n'a pas trouvé l'album de son dossier : sa parution ne doit
+            // pas devenir celle du groupe, sinon les autres pistes du dossier y seraient rattachées (étape 0.65).
+            if (Config.get().discIdMatchingEnabled() && !best.releaseMbid.isBlank()
+                    && !songOnlyCandidate(fichier, best, entry.current, forcedRun)) {
                 groupPinnedRelease.putIfAbsent(groupKey, best.releaseMbid);
             }
 
@@ -1133,6 +1143,25 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 } catch (Exception ignored) {}
             }
 
+            // ── Morceau seul (2026-12-05, comme SongKong) ─────────────────────────
+            // Le dossier est un album (même nom d'album sur la plupart de ses fichiers, voir AlbumFirst.hints), ce fichier en
+            // fait partie, mais ni le nom de l'album (AlbumFirst), ni les empreintes du dossier (AlbumVote), ni la recherche de
+            // la piste (retargetToFolderRelease) n'ont trouvé de parution de CET album qui contienne le morceau — typiquement
+            // une compilation ou une édition que MusicBrainz ne connaît pas. Avant, la piste prenait l'album d'origine du
+            // morceau (« Hits Total 2013 » → « Chilled ») et le renommage la sortait du dossier : l'album s'éparpillait piste
+            // par piste. Maintenant le morceau (artiste, titre, identifiants d'enregistrement) est corrigé, le contexte album du
+            // fichier est gardé tel quel et le fichier n'est ni renommé ni déplacé. Jamais pour une identification qui porte
+            // déjà sur l'album (album entier, TOC, cohérence de groupe), ni en re-taguage forcé. Réglage : matching.song_only.
+            boolean songOnlyApplied = false;
+            if (songOnlyCandidate(fichier, best, entry.current, forcedRun)) {
+                String found = best.album;
+                keepAlbumOfFile(best, entry.current);
+                best.songOnly = true;
+                songOnlyApplied = true;
+                log(I18n.t("  morceau seul : album « %s » du fichier gardé — aucune parution connue de cet album ne contient « %s » (trouvé sur « %s »)",
+                        entry.current.album, best.title, found.isBlank() ? "—" : found));
+            }
+
             // ── Préservation des compilations ─────────────────────────────────────
             // Si le fichier original était dans une compilation (albumArtist = Various Artists,
             // ou tag IS_COMPILATION = 1) et que MB n'a pas trouvé de release compilation,
@@ -1148,7 +1177,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // était déjà là" a un sens, cohérent avec le bug de confiance aveugle SongRec déjà
             // corrigé cette session pour la même raison. Chaque restauration reste tracée (voir
             // CompilationRestoreLog) pour audit, même dans ce cas restreint.
-            if (Config.get().preserveCompilationAlbum()
+            if (!songOnlyApplied && Config.get().preserveCompilationAlbum()
                     && MetadataCache.SOURCE_TEXT.equals(lastFindTagsSource.get())) {
                 String origAlbumArtist   = readTag(fichier, FieldKey.ALBUM_ARTIST);
                 String origIsCompilation = readTag(fichier, FieldKey.IS_COMPILATION);
@@ -1428,7 +1457,8 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         }
     }
 
-    private java.util.Optional<AlbumFirst.Decision> decideAlbumFirst(Path folder) {
+    /** Les fichiers du lot rangés dans ce dossier d'album, tels que leurs tags actuels les décrivent. */
+    private List<AlbumFirst.Track> albumTracks(Path folder) {
         List<AlbumFirst.Track> group = new ArrayList<>();
         for (FileEntry fe : albumFolderIndex().getOrDefault(folder, List.of())) {
             File f = fe.currentPath != null ? fe.currentPath.toFile() : fe.file;
@@ -1437,13 +1467,44 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             group.add(new AlbumFirst.Track(f.getAbsolutePath(), c.title, c.artist, c.album, c.albumArtist, c.year,
                     c.durationSec, intOrZero(c.track), intOrZero(c.discNo), c.recordingMbid, c.releaseMbid));
         }
-        String folderName = folder.getFileName() == null ? ""
+        return group;
+    }
+
+    private static String albumFolderName(Path folder) {
+        return folder.getFileName() == null ? ""
                 : folder.getFileName().toString().replaceAll("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]", " ").trim();
+    }
+
+    // Contexte d'album de chaque dossier (indices AlbumFirst, sans réseau) — pour l'état « morceau seul ».
+    private final java.util.Map<Path, java.util.Optional<AlbumFirst.Hints>> albumContextCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** L'album que le dossier de ce fichier annonce (nom majoritaire dans les tags, ou nom du dossier), ou {@code null} si le
+     *  dossier ne ressemble pas à un album (fourre-tout, moins de 3 fichiers). */
+    private AlbumFirst.Hints albumContextOf(File fichier) {
+        Path folder = albumFolderOf(fichier);
+        if (folder == null) return null;
+        return albumContextCache.computeIfAbsent(folder,
+                p -> java.util.Optional.ofNullable(AlbumFirst.hints(albumTracks(p), albumFolderName(p)))).orElse(null);
+    }
+
+    private java.util.Optional<AlbumFirst.Decision> decideAlbumFirst(Path folder) {
+        List<AlbumFirst.Track> group = albumTracks(folder);
+        String folderName = albumFolderName(folder);
         // Client neuf : MusicBrainzClient garde un état entre deux appels ; le quota de requêtes, lui, est commun.
         // Discogs en 2e source (comme SongKong) quand MusicBrainz ne décide rien — réglage matching.album_first_discogs.
         boolean withDiscogs = Config.get().bool("matching.album_first_discogs", true) && com.opentagger.DiscogsClient.configured();
         AlbumFirst.Outcome o = AlbumFirst.identify(AlbumFirst.of(new MusicBrainzClient()),
                 withDiscogs ? AlbumFirst.ofDiscogs(new com.opentagger.DiscogsClient()) : null, group, folderName);
+        if (o.decision() == null && o.hints() != null) {
+            AlbumFirst.Decision v = voteByFingerprints(folder, group, o.hints());
+            if (v != null) {
+                MusicBrainzClient.ReleaseTracklist rel = v.release();
+                log(I18n.t("  Album entier ✓ (vote des empreintes) « %s » : la parution « %s » [%s] contient %d des %d fichiers du dossier",
+                        o.hints().album(), rel.album(), rel.releaseMbid(), v.trackById().size(), group.size()));
+                return java.util.Optional.of(v);
+            }
+        }
         if (o.hints() != null) {   // dossiers fourre-tout : rien au journal, ils ne sont même pas essayés
             if (o.decision() != null) {
                 MusicBrainzClient.ReleaseTracklist rel = o.decision().release();
@@ -1455,6 +1516,51 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             }
         }
         return java.util.Optional.ofNullable(o.decision());
+    }
+
+    /**
+     * Vote des empreintes (voir AlbumVote, idée de SongKong) quand le NOM de l'album n'a rien donné : la parution sur laquelle
+     * plus de la moitié des fichiers du dossier figurent d'après leur empreinte AcoustID. Seulement pour un dossier qui
+     * ressemble à un album, de 3 à {@value AlbumVote#MAX_FILES} fichiers, dont moins de la moitié portent déjà un identifiant
+     * d'enregistrement (sinon le rapprochement par nom les aurait déjà utilisés, et un re-taguage d'une bibliothèque déjà
+     * identifiée ne doit pas recalculer toutes les empreintes). Les réponses sont gardées par AcoustIdClient : chaque fichier
+     * les réutilise ensuite pour sa propre identification, sans second calcul. Réglage : matching.album_vote.
+     */
+    private AlbumFirst.Decision voteByFingerprints(Path folder, List<AlbumFirst.Track> group, AlbumFirst.Hints hints) {
+        if (!useAcoustId || !Config.get().bool("matching.album_vote", true) || Config.get().acoustidKey().isBlank()) return null;
+        int n = group.size();
+        if (n < 3 || n > com.opentagger.AlbumVote.MAX_FILES) return null;
+        long withId = group.stream().filter(t -> t.recordingMbid() != null && !t.recordingMbid().isBlank()).count();
+        if (withId * 2 >= n) return null;
+        MusicBrainzClient vmb = new MusicBrainzClient();
+        AcoustIdClient aid = new AcoustIdClient(vmb);
+        List<com.opentagger.AlbumVote.FileFp> fps = new ArrayList<>();
+        for (AlbumFirst.Track t : group) {
+            if (isCancelled() || Thread.currentThread().isInterrupted()) return null;
+            List<AcoustIdClient.ReleaseHit> hits;
+            try {
+                hits = aid.releaseHits(new File(t.id()), com.opentagger.AlbumVote.MIN_SCORE);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return null;
+            } catch (Exception e) {
+                hits = null;
+            }
+            fps.add(new com.opentagger.AlbumVote.FileFp(t.id(), t.durationSec(), t.trackNo(), t.discNo(), hits));
+            if (!com.opentagger.AlbumVote.canStillWin(fps, n)) {
+                log(I18n.t("  Album entier — « %s » : les empreintes des fichiers ne désignent pas une même parution", hints.album()));
+                return null;
+            }
+        }
+        try {
+            return com.opentagger.AlbumVote.decide(fps, n, hints.album(), AlbumFirst.of(vmb));
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception e) {
+            log(I18n.t("  Album entier — vote des empreintes impossible : %s", String.valueOf(e.getMessage())));
+            return null;
+        }
     }
 
     private MusicBrainzClient.ReleaseTracklist matchFolderByToc(Path folder, MusicBrainzClient mb) {
@@ -1691,6 +1797,9 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             String albumHint = tagAlbum.isBlank() ? folderAlbum : tagAlbum;
             mb.setPreferredAlbum(albumHint);
             if (!albumHint.isBlank()) log(I18n.t("  indice album : '%s'", albumHint));
+            // Ce que le fichier dit de lui-même, pour CLASSER les candidats (MatchScorer) : la durée toujours (elle vient de
+            // l'audio), le reste seulement hors re-taguage forcé — même règle que l'indice d'album ci-dessus.
+            mb.setFileFacts(fileFacts(existingTags, forceReidentify));
         }
 
         // 0. Historique personnel — ce fichier a-t-il déjà été tagué par OpenTagger ?
@@ -2097,7 +2206,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                     String qaHash   = MetadataCache.queryHash(qaArtist, qaTitle);
                     String qaCached = cache.getRecordingSearch(qaHash);
                     List<TagInfo> qaResults = qaCached != null
-                            ? mb.parseFromCache(qaCached)
+                            ? mb.parseFromCache(qaCached, qaArtist, qaTitle)
                             : mb.searchRecording(qaArtist, qaTitle);
                     if (qaCached == null && !qaResults.isEmpty()) cache.putRecordingSearch(qaHash, mb.lastRawJson());
                     if (!qaResults.isEmpty() && qaResults.get(0).score >= Config.get().skipSongRecMinScore()) {
@@ -2273,27 +2382,60 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             return List.of();
         }
 
+        // Tags vides : l'artiste/titre tirés du nom de fichier servent aussi à classer les résultats (MatchScorer).
+        {
+            MatchScorer.FileFacts ff = mb.fileFacts();
+            if (ff.title().isBlank() && ff.artist().isBlank() && (!artist.isBlank() || !title.isBlank()))
+                mb.setFileFacts(new MatchScorer.FileFacts(title, artist, ff.album(), ff.durationSec(), ff.trackNo(),
+                        ff.trackTotal(), ff.discNo(), ff.year()));
+        }
+
         List<TagInfo> results = List.of();
 
         if (!nonLatinInput) {
+            int seuil = Config.get().minScoreAuto();
             // 4. Cache SQLite
             String hash   = MetadataCache.queryHash(artist, title);
             String cached = cache.getRecordingSearch(hash);
+            List<TagInfo> exact = null;
             if (cached != null) {
-                List<TagInfo> r = mb.parseFromCache(cached);
-                log(I18n.t("  MB cache: %s résultat(s)", r.size()));
-                if (!r.isEmpty()) return r;
+                exact = mb.parseFromCache(cached, artist, title);
+                log(I18n.t("  MB cache: %s résultat(s)", exact.size()));
+                if (exact.isEmpty()) exact = null;
             }
 
             // 5. MusicBrainz — réseau (avec fallbacks progressifs)
-            log(I18n.t("  MB search: '%s' / '%s'", artist, title));
-            results = mb.searchRecording(artist, title);
-            log(I18n.t("  MB search → %s résultat(s)%s", results.size(),
-                results.isEmpty() ? "" : I18n.t(" meilleur score=%s", results.get(0).score)));
-            if (!results.isEmpty()) {
-                cache.putRecordingSearch(hash, mb.lastRawJson());
-                return results;
+            if (exact == null) {
+                log(I18n.t("  MB search: '%s' / '%s'", artist, title));
+                exact = mb.searchRecording(artist, title);
+                log(I18n.t("  MB search → %s résultat(s)%s", exact.size(),
+                    exact.isEmpty() ? "" : I18n.t(" meilleur score=%s", exact.get(0).score)));
+                if (!exact.isEmpty()) cache.putRecordingSearch(hash, mb.lastRawJson());
             }
+            if (!exact.isEmpty() && exact.get(0).score >= seuil) return exact;
+
+            // 5a. Recherche TOLÉRANTE avec la durée (2026-12-05, voir MusicBrainzClient.searchRecordingFuzzy) : la recherche
+            // exacte n'a rien donné, ou seulement des résultats qui ne ressemblent pas assez à la requête (note sous le seuil).
+            // Seulement avec un artiste ET un titre : tolérer les fautes sur un seul champ ramènerait n'importe quoi.
+            if (Config.get().bool("musicbrainz.fuzzy_search", true) && !artist.isBlank() && !title.isBlank()) {
+                int dur = existingTags != null ? existingTags.durationSec : 0;
+                String fzHash = MetadataCache.queryHash(artist, title + "\u0002fuzzy:" + (dur / 2));
+                String fzCached = cache.getRecordingSearch(fzHash);
+                List<TagInfo> fuzzy;
+                if (fzCached != null) {
+                    fuzzy = mb.parseFromCache(fzCached, artist, title, true);
+                } else {
+                    log(I18n.t("  MB recherche tolérante: '%s' / '%s'", artist, title));
+                    fuzzy = mb.searchRecordingFuzzy(artist, title, dur);
+                    if (!fuzzy.isEmpty()) cache.putRecordingSearch(fzHash, mb.lastRawJson());
+                }
+                if (!fuzzy.isEmpty()) log(I18n.t("  MB recherche tolérante → %s – %s (note %s)",
+                        fuzzy.get(0).artist, fuzzy.get(0).title, fuzzy.get(0).score));
+                boolean better = !fuzzy.isEmpty() && (exact.isEmpty() || fuzzy.get(0).score > exact.get(0).score);
+                if (better && (fuzzy.get(0).score >= seuil || !exact.isEmpty())) return fuzzy;
+            }
+            // Résultats exacts mais faibles : rendus tels quels (comme avant), l'appelant les met en revue (note sous le seuil).
+            if (!exact.isEmpty()) return exact;
 
             // 5b. Fallback: artiste simplifié
             String artistSimple = simplifyArtist(artist);
@@ -2703,6 +2845,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         } else {
             r = acoustId.identify(fichier);
         }
+        if (r.isEmpty() && acoustId.lastAmbiguity() != null) {
+            log(I18n.t("  AcoustID ambigu : %s → autres méthodes", acoustId.lastAmbiguity()));
+            return null;
+        }
         if (r.isEmpty() || !acoustIdResultPlausible(fichier, r.get(0), forceReidentify)) return null;
         if (existingTags.durationSec > 0
                 && FileEntry.isDurationMismatch(existingTags.durationSec, r.get(0).mbDurationSec)) {
@@ -2757,7 +2903,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             String srCached = cache.getRecordingSearch(srHash);
             List<TagInfo> srMb;
             if (srCached != null) {
-                srMb = mb.parseFromCache(srCached);
+                srMb = mb.parseFromCache(srCached, sr.artist, sr.title);
             } else {
                 srMb = mb.searchRecording(sr.artist, sr.title);
                 if (!srMb.isEmpty()) cache.putRecordingSearch(srHash, mb.lastRawJson());
@@ -2990,12 +3136,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     /** Partie « titre » d'un titre : sans ce qui est entre parenthèses/crochets (remix, feat., version),
      *  sans « feat. X » ni « - Radio Edit » final. Le titre complet s'il ne reste rien. */
     static String coreTitle(String t) {
-        if (t == null) return "";
-        String s = t.replaceAll("\\s*[(\\[][^)\\]]*[)\\]]", " ")
-                .replaceAll("(?i)\\s+(feat\\.?|ft\\.?|featuring)\\s+.*$", "")
-                .replaceAll("\\s+-\\s+.*$", "")
-                .replaceAll("\\s{2,}", " ").trim();
-        return s.isEmpty() ? t.trim() : s;
+        return MatchScorer.coreTitle(t);   // même règle partout (MatchScorer s'en sert pour noter les candidats)
     }
 
     /**
@@ -3474,6 +3615,63 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         best.applyReleaseLevelFrom(tl.releaseMeta());
         best.isCompilation    = tl.isCompilation() ? "1" : "";   // la nouvelle release décide (l'ancienne pouvait être une compilation)
         if (myTrack.lengthMs() > 0) best.mbDurationSec = myTrack.lengthMs() / 1000;
+        best.songOnly         = false;   // une parution est maintenant rattachée : plus un « morceau seul »
+    }
+
+    /** Champs propres à l'ALBUM (parution, disque, place de la piste) que « morceau seul » reprend du fichier tels quels. */
+    static final List<String> ALBUM_LEVEL_FIELDS = List.of(
+            "album", "albumSort", "albumArtist", "albumArtistSort", "albumArtistMbid", "year", "date", "originalYear",
+            "originalDate", "track", "trackTotal", "discNo", "discTotal", "discSubtitle", "discId", "isCompilation",
+            "isLive", "isSoundtrack", "isGreatestHits", "releaseMbid", "releaseGroupMbid", "releaseTrackMbid",
+            "originalReleaseMbid", "releaseType", "releaseStatus", "country", "barcode", "label", "catalogNo", "media",
+            "script", "language", "amazonId", "releaseOfficialUrl", "releaseWikipediaUrl", "releaseDiscogsUrl", "discogsId",
+            "discogsMasterId", "discogsFormat", "roonAlbumTag");
+
+    /** « Morceau seul » : le contexte album de {@code best} redevient celui du fichier ({@code current}), valeurs vides comprises. */
+    static void keepAlbumOfFile(TagInfo best, TagInfo current) {
+        if (best == null || current == null) return;
+        for (String name : ALBUM_LEVEL_FIELDS) {
+            try {
+                java.lang.reflect.Field f = TagInfo.class.getField(name);
+                Object v = f.get(current);
+                f.set(best, v == null ? "" : v);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("TagInfo." + name, e);   // nom de champ faux : une erreur de code, testée
+            }
+        }
+    }
+
+    /** Ce fichier, identifié comme {@code best}, doit-il devenir « morceau seul » (voir son appel dans processEntry) ? */
+    private boolean songOnlyCandidate(File fichier, TagInfo best, TagInfo current, boolean forcedRun) {
+        if (forcedRun || current == null || best == null || !Config.get().bool("matching.song_only", true)) return false;
+        String src = lastFindTagsSource.get();
+        if (MetadataCache.isAlbumSource(src) || MetadataCache.SOURCE_DISCID.equals(src) || MetadataCache.SOURCE_GROUP_PIN.equals(src))
+            return false;   // l'identification porte déjà sur l'album (album entier, TOC, cohérence de groupe)
+        AlbumFirst.Hints ctx = albumContextOf(fichier);
+        return ctx != null && songOnlyApplies(ctx.album(), current.album, best.album);
+    }
+
+    /** « Morceau seul » s'applique-t-il ? Le fichier porte l'album annoncé par son dossier, et la parution trouvée n'est pas
+     *  cet album (ou il n'y en a pas). */
+    static boolean songOnlyApplies(String folderAlbum, String fileAlbum, String foundAlbum) {
+        if (folderAlbum == null || folderAlbum.isBlank() || fileAlbum == null || fileAlbum.isBlank()) return false;
+        if (!AlbumFirst.albumNameAgrees(folderAlbum, fileAlbum)) return false;
+        return foundAlbum == null || foundAlbum.isBlank() || !AlbumFirst.albumNameAgrees(fileAlbum, foundAlbum);
+    }
+
+    /** Ce que le fichier dit de lui-même, pour classer les candidats (voir MatchScorer). En re-taguage forcé, seule la durée
+     *  (mesurée sur l'audio) compte : les tags sont justement ce qu'on revérifie. */
+    MatchScorer.FileFacts fileFacts(TagInfo t, boolean forced) {
+        if (t == null) return MatchScorer.FileFacts.NONE;
+        if (forced) return new MatchScorer.FileFacts("", "", "", t.durationSec, 0, 0, 0, 0);
+        String title = cleanSearchTerm(t.title), artist = cleanSearchTerm(t.artist), album = cleanSearchTerm(t.album);
+        if (isGenericTag(title))  title = "";
+        if (isGenericTag(artist)) artist = "";
+        if (isGenericTag(album) || isGenericAlbumName(AlbumMatcher.norm(album))) album = "";
+        String y = t.year == null ? "" : t.year.trim();
+        int year = y.length() >= 4 ? intOrZero(y.substring(0, 4)) : 0;
+        return new MatchScorer.FileFacts(title, artist, album, t.durationSec, intOrZero(t.track), intOrZero(t.trackTotal),
+                intOrZero(t.discNo), year);
     }
 
     /** Cœur de décision du garde-fou "une seule release par groupe" (voir son appelant, dans la

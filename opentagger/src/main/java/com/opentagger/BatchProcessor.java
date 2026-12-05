@@ -267,7 +267,7 @@ public class BatchProcessor {
         if (useAcoustId) {
             System.out.println("  → Analyse audio (AcoustID)...");
             // AcoustID fait un appel réseau MB interne — rate-limit appliqué à l'intérieur
-            List<TagInfo> resultats = new AcoustIdClient().identify(fichier);
+            List<TagInfo> resultats = new AcoustIdClient(mbClient).identify(fichier);
             if (!resultats.isEmpty()) return resultats;
             System.out.println("  → AcoustID sans résultat, essai par tags texte...");
         }
@@ -286,7 +286,7 @@ public class BatchProcessor {
         String cached = cache.getRecordingSearch(qHash);
         if (cached != null) {
             System.out.printf("  → Cache MB : \"%s - %s\"%n", artiste, titre);
-            return mbClient.parseFromCache(cached);
+            return mbClient.parseFromCache(cached, artiste, titre);
         }
 
         System.out.printf("  → Recherche MusicBrainz : \"%s - %s\"%n", artiste, titre);

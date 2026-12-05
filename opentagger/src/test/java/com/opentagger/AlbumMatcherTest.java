@@ -151,4 +151,23 @@ public class AlbumMatcherTest {
         assertNull(AlbumMatcher.best(folder(TITLES), List.of(), "", ""));
         assertTrue(AlbumMatcher.acceptable(null, null, "", "").isEmpty());
     }
+
+    private static MusicBrainzClient.ReleaseTracklist edition(String mbid, String year, String originalYear) {
+        List<MusicBrainzClient.ReleaseTrack> t = new ArrayList<>();
+        for (int i = 0; i < TITLES.length; i++)
+            t.add(new MusicBrainzClient.ReleaseTrack(1, i + 1, TITLES.length, TITLES[i], "Artiste", "rec-" + TITLES[i], SECS[i] * 1000, "", "", ""));
+        return new MusicBrainzClient.ReleaseTracklist(mbid, "Les gens", "Artiste", "", year, "", false, t,
+                "", "", "Official", "", "", "", "", "", originalYear, null);
+    }
+
+    /** 2026-12-05 : l'année d'origine est la même pour toutes les éditions — c'est l'année de l'ÉDITION qui doit départager. */
+    @Test
+    public void theEditionOfTheTaggedYearWinsNotTheOriginalYear() {
+        var m = AlbumMatcher.best(folder(TITLES), List.of(edition("orig", "2010", "2010"), edition("remaster", "2019", "2010")),
+                "Les gens", "2019");
+        assertEquals("remaster", m.release().releaseMbid());
+        var n = AlbumMatcher.best(folder(TITLES), List.of(edition("remaster", "2019", "2010"), edition("orig", "2010", "2010")),
+                "Les gens", "");
+        assertEquals("sans année annoncée : la plus ancienne édition", "orig", n.release().releaseMbid());
+    }
 }
