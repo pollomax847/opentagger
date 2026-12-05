@@ -1410,6 +1410,16 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
      *  entry.message) si l'extension n'est pas ".mp4" ou si aucun flux vidéo n'est détecté —
      *  ffprobe n'est appelé QUE pour les ".mp4" déjà en échec, jamais sur le chemin normal.
      */
+    private static final java.util.regex.Pattern VIDEO_RIP = java.util.regex.Pattern.compile(
+            "(?i)(?<![a-z0-9])(?:(?:360|480|540|576|720|1080|1440|2160)[pi]|4k|web[ .-]?dl|webrip|blu[ .-]?ray|bdrip|brrip|dvdrip"
+            + "|dvdscr|hdtv(?:rip)?|hdrip|x26[45]|h[ .]?26[45]|hevc|xvid|s\\d{1,2}[ .-]?e\\d{1,3}|\\d{1,2}x\\d{2}|screener|torrent"
+            + "|ddp?[ .]?5[ .]1|lpcm)(?![a-z0-9])");
+
+    /** Nom de fichier d'une copie de film ou de série (résolution, codec, source, « S06E01 », « SCREENER »…). */
+    static boolean looksLikeVideoRip(String fileName) {
+        return fileName != null && VIDEO_RIP.matcher(fileName.replace('_', ' ')).find();
+    }
+
     private static String videoHintIfAny(File fichier) {
         if (!fichier.getName().toLowerCase().endsWith(".mp4")) return "";
         if (!com.opentagger.AudioFormatCheck.hasVideoStream(fichier)) return "";
@@ -2170,6 +2180,15 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // SOURCE_UNVERIFIED_TAGS (même repli "tags existants non vérifiés" que plus bas dans cette
         // méthode, mêmes exemptions de seuil de score/durée déjà câblées dans processEntry() — pas
         // de nouvelle logique à dupliquer côté score/durée).
+        // Audio d'un film ou d'une série (« 1080p », « WEB-DL », « S06E01 », « SCREENER »…) : pas de la musique. Ni le repli
+        // « mix » ci-dessous (il en faisait « Happy Gilmore 2 (2025) – Enia », prêt à être rangé dans la bibliothèque), ni les
+        // empreintes (Shazam reconnaîtrait une chanson de la bande-son et nommerait le film d'après elle) — 2026-12-05.
+        if (existingTags != null && existingTags.durationSec >= Config.get().djMixMinDurationSec()
+                && looksLikeVideoRip(fichier.getName())) {
+            log(I18n.t("  Format long (%d min) au nom de film ou de série → pas de la musique, non identifié",
+                    existingTags.durationSec / 60));
+            return List.of();
+        }
         if (Config.get().djMixDetectionEnabled()
                 && existingTags != null && existingTags.durationSec >= Config.get().djMixMinDurationSec()) {
             // URL YouTube dans le commentaire (yt-dlp et consorts la préservent souvent) : essayée

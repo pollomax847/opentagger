@@ -1044,6 +1044,17 @@ public class MainFrame extends JFrame {
         t.start();
     }
 
+    /**
+     * Fichier déjà tagué : connu de l'historique, ou marqué par OpenTagger (OT_TAGGEDDATE) ou par un MBID — ET doté d'un
+     * artiste et d'un titre. Sans eux, il n'est pas tagué, quoi qu'en disent les marqueurs : 299 fichiers de la bibliothèque
+     * (2026-12-05) avaient perdu leur artiste mais gardaient OT_TAGGEDDATE et un MBID ; considérés « tagués », ils n'étaient
+     * plus jamais identifiés, et la passe complète refusait de les compléter (artiste vide, impossible de vérifier le MBID).
+     */
+    static boolean alreadyTagged(com.opentagger.model.TagInfo ti, boolean inHistory) {
+        if (ti == null || ti.artist.isBlank() || ti.title.isBlank()) return false;
+        return inHistory || !ti.taggedDate.isBlank() || !ti.recordingMbid.isBlank();
+    }
+
     // ── Réparation de la casse (ancienne capitalisation automatique, 2026-12-05) ──────────────────────────────────────
     private volatile CaseRepairWorker caseRepair;
     private final java.util.Map<String, com.opentagger.CaseRepair.Fields> caseFixesPending = new java.util.concurrent.ConcurrentHashMap<>();
@@ -4419,8 +4430,7 @@ public class MainFrame extends JFrame {
                     MetadataCache cache = new MetadataCache();
                     // Même repli que loadDirectory() sur le marqueur portable OT_TAGGEDDATE/
                     // recordingMbid quand le cache (chemin → tagué) rate un fichier déplacé.
-                    boolean wasTagged = cache.loadTaggedPaths().contains(f.getAbsolutePath())
-                            || !ti.taggedDate.isBlank() || !ti.recordingMbid.isBlank();
+                    boolean wasTagged = alreadyTagged(ti, cache.loadTaggedPaths().contains(f.getAbsolutePath()));
                     cache.close();
                     return new LoadResult(ti, wasTagged);
                 } catch (Exception e) { return new LoadResult(new com.opentagger.model.TagInfo(), false); }
@@ -4707,8 +4717,7 @@ public class MainFrame extends JFrame {
                         // n'était jusqu'ici jamais consulté ici. Trouvé en direct 2026-07-28 : un
                         // fichier réellement taggué (OT_TAGGEDDATE présent) réapparaissait "En
                         // attente" après réorganisation du dossier.
-                        boolean wasPreviouslyTagged = taggedPaths.contains(ff.getAbsolutePath())
-                                || !ti.taggedDate.isBlank() || !ti.recordingMbid.isBlank();
+                        boolean wasPreviouslyTagged = alreadyTagged(ti, taggedPaths.contains(ff.getAbsolutePath()));
                         // Identification faite lors d'une session précédente mais jamais enregistrée (app fermée ou arrêtée entre-temps) :
                         // on la retrouve ici, à condition que le fichier soit resté identique. Lue hors EDT.
                         com.opentagger.model.TagInfo restored = null;
