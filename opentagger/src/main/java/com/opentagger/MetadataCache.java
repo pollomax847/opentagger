@@ -553,6 +553,21 @@ public class MetadataCache implements AutoCloseable {
      * "songrec" / "acoustid" / "mbid" → confiance totale
      * "text" / null → faible confiance, SongRec doit re-vérifier
      */
+    /** Ce qu'OpenTagger sait de l'enregistrement d'un fichier : la source de son identification et la date. */
+    public record HistoryRow(String source, long ts) {}
+
+    /** {@code null} si OpenTagger n'a jamais enregistré ce fichier (contrairement à getFileTaggingSource, qui dit « text »). */
+    public synchronized HistoryRow fileHistoryRow(String path) {
+        if (conn == null || path == null) return null;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT identified_by, ts FROM file_history WHERE path=?")) {
+            ps.setString(1, path);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return new HistoryRow(rs.getString(1) == null ? "" : rs.getString(1), rs.getLong(2));
+            }
+        } catch (Exception e) { /* silencieux, comme getFileTaggingSource */ }
+        return null;
+    }
+
     public synchronized String getFileTaggingSource(String path) {
         if (conn == null || path == null) return SOURCE_TEXT;
         try (PreparedStatement ps = conn.prepareStatement(

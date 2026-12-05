@@ -1067,6 +1067,29 @@ public class MainFrame extends JFrame {
         return inHistory || !ti.taggedDate.isBlank() || !ti.recordingMbid.isBlank();
     }
 
+    /** Mise en service de la vérification à l'écoute des formats longs (TaggingWorker.tagsNameASong) : un fichier enregistré
+     *  par OpenTagger depuis y est passé. */
+    static final long LONG_FORMAT_RECHECK_SINCE = java.time.LocalDateTime.of(2026, 12, 5, 23, 0)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+
+    /**
+     * Fichier « tagué » de 20 min ou plus dont les tags nomment un morceau sans que l'écoute l'ait jamais confirmé : à
+     * revérifier (demande de l'utilisateur, 2026-12-05). Ses tags viennent d'un autre outil (MBID présent, inconnu de
+     * l'historique) ou du repli « tags existants » d'OpenTagger, ou d'une identification texte/MBID d'avant cette date.
+     * Pas de nouvelle vérification après un enregistrement par OpenTagger depuis, ni après une identification à l'écoute ;
+     * un verdict « non confirmé » est retenu 30 jours comme les autres (skipped_verdicts).
+     */
+    static boolean needsLongFormatRecheck(com.opentagger.model.TagInfo ti, MetadataCache.HistoryRow h) {
+        if (ti == null || ti.durationSec < Config.get().djMixMinDurationSec()) return false;
+        if (h != null) {
+            String src = h.source();
+            if (MetadataCache.SOURCE_ACOUSTID.equals(src) || MetadataCache.SOURCE_SONGREC.equals(src)
+                    || MetadataCache.SOURCE_DISCID.equals(src) || h.ts() >= LONG_FORMAT_RECHECK_SINCE) return false;
+            if (MetadataCache.SOURCE_UNVERIFIED_TAGS.equals(src)) return true;
+        }
+        return !ti.recordingMbid.isBlank();
+    }
+
     // ── Réparation de la casse (ancienne capitalisation automatique, 2026-12-05) ──────────────────────────────────────
     private volatile CaseRepairWorker caseRepair;
     private final java.util.Map<String, com.opentagger.CaseRepair.Fields> caseFixesPending = new java.util.concurrent.ConcurrentHashMap<>();
@@ -4442,7 +4465,8 @@ public class MainFrame extends JFrame {
                     MetadataCache cache = new MetadataCache();
                     // Même repli que loadDirectory() sur le marqueur portable OT_TAGGEDDATE/
                     // recordingMbid quand le cache (chemin → tagué) rate un fichier déplacé.
-                    boolean wasTagged = alreadyTagged(ti, cache.loadTaggedPaths().contains(f.getAbsolutePath()));
+                    boolean wasTagged = alreadyTagged(ti, cache.loadTaggedPaths().contains(f.getAbsolutePath()))
+                            && !needsLongFormatRecheck(ti, cache.fileHistoryRow(f.getAbsolutePath()));
                     cache.close();
                     return new LoadResult(ti, wasTagged);
                 } catch (Exception e) { return new LoadResult(new com.opentagger.model.TagInfo(), false); }
@@ -4730,6 +4754,10 @@ public class MainFrame extends JFrame {
                         // fichier réellement taggué (OT_TAGGEDDATE présent) réapparaissait "En
                         // attente" après réorganisation du dossier.
                         boolean wasPreviouslyTagged = alreadyTagged(ti, taggedPaths.contains(ff.getAbsolutePath()));
+                        // Format long jamais confirmé à l'écoute : repasse par l'identification (voir needsLongFormatRecheck).
+                        if (wasPreviouslyTagged && ti.durationSec >= Config.get().djMixMinDurationSec()
+                                && needsLongFormatRecheck(ti, cache.fileHistoryRow(ff.getAbsolutePath())))
+                            wasPreviouslyTagged = false;
                         // Identification faite lors d'une session précédente mais jamais enregistrée (app fermée ou arrêtée entre-temps) :
                         // on la retrouve ici, à condition que le fichier soit resté identique. Lue hors EDT.
                         com.opentagger.model.TagInfo restored = null;

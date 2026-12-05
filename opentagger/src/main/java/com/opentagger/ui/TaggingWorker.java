@@ -62,6 +62,9 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     // simple ferait fuiter la source d'un fichier vers un autre traité au même moment.
     private final ThreadLocal<String> lastFindTagsSource =
             ThreadLocal.withInitial(() -> MetadataCache.SOURCE_TEXT);
+    // Format long dont les tags nomment UN morceau (voir tagsNameASong) : findTags() l'a fait vérifier à l'écoute au lieu de
+    // garder ses tags ; processEntry() le laisse alors en place s'il n'est pas confirmé.
+    private final ThreadLocal<Boolean> longSongRecheck = ThreadLocal.withInitial(() -> Boolean.FALSE);
     private final DiscogsClient      discogs   = new DiscogsClient();
     private final LocalCorrector     corrector = new LocalCorrector();
     private final MetadataCache      cache     = new MetadataCache();
@@ -740,6 +743,11 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             NowTagging.stage(NowTagging.Stage.IDENTIFICATION);
             final boolean forcedRun = entry.forceReidentify;
             List<TagInfo> results = findTags(fichier, searchTags, entry.forceReidentify, entry.bandcampOnly, mb, acoustId, lastFm, cache, groupKey);
+            // Format long revérifié à l'écoute : il était déjà rangé (ou tagué ailleurs) ; non confirmé, il reste où il est,
+            // avec ses tags d'origine — rien n'est écrit pour un fichier « Ignoré ».
+            final boolean longRecheck = Boolean.TRUE.equals(longSongRecheck.get());
+            longSongRecheck.remove();
+            if (longRecheck) entry.keepInPlaceIfSkipped = true;
             entry.forceReidentify = false;
             entry.bandcampOnly    = false;
             mb.setPreferredAlbum(""); // reset après findTags — clusterAlbums ne doit pas en bénéficier
@@ -777,6 +785,12 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 entry.status     = FileEntry.Status.SKIPPED;
                 entry.skipReason = com.opentagger.model.SkipReason.NOT_IDENTIFIED;
                 entry.message = I18n.t("Non identifié") + videoHintIfAny(fichier);
+                if (longRecheck && entry.current != null) {
+                    entry.message = I18n.t("Format long (%d min) : « %s – %s » non confirmé à l'écoute — tags laissés tels quels",
+                            entry.current.durationSec / 60, entry.current.artist, entry.current.title);
+                    log("  SKIPPED " + entry.message);
+                    return;
+                }
                 // Un épisode de podcast n'a aucune raison d'être reconnu comme musique : on le signale au lieu de le laisser « non identifié ».
                 if (Config.get().bool("podcast.suggest", true)) {
                     TagInfo cur = entry.current;
@@ -1416,6 +1430,27 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             + "|ddp?[ .]?5[ .]1|lpcm)(?![a-z0-9])");
 
     /** Nom de fichier d'une copie de film ou de série (résolution, codec, source, « S06E01 », « SCREENER »…). */
+    /**
+     * Les tags d'un fichier nomment-ils UN morceau précis ? Oui s'ils portent un identifiant d'enregistrement MusicBrainz,
+     * ou si MusicBrainz connaît ce titre chez cet artiste. Un titre de mix (« Essential Mix », « Megamix ») ou un titre que
+     * MusicBrainz ne connaît pas (« Mix Bar Live 15 août 2015 ») n'en nomme pas : le repli « mix » garde alors ses tags.
+     * Vu le 2026-12-05 : un set de 36 min renommé « Alex Dias – Mococa (Fernando Tessis Remix) » par songrec-rename, une
+     * vidéo YouTube de 25 min taguée « T. Rex – Talking to a Critic », « Metallica – Wherever I May Roam » de 31 min.
+     */
+    private boolean tagsNameASong(TagInfo t, MusicBrainzClient mb) {
+        if (t.artist.isBlank() || t.title.isBlank() || isGenericTag(t.artist) || isGenericTag(t.title)
+                || isContinuousMixTitle(t.title)) return false;
+        if (!t.recordingMbid.isBlank()) return true;
+        try {
+            for (TagInfo r : mb.searchRecording(t.artist, t.title)) {
+                if (SameSong.matches(t.artist, t.title, r.artist, r.title)) return true;
+            }
+        } catch (Exception e) {
+            log(I18n.t("  vérification du format long impossible (%s) — tags gardés comme avant", e.getMessage()));
+        }
+        return false;
+    }
+
     static boolean looksLikeVideoRip(String fileName) {
         return fileName != null && VIDEO_RIP.matcher(fileName.replace('_', ' ')).find();
     }
@@ -1836,6 +1871,20 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             mb.setFileFacts(fileFacts(existingTags, forceReidentify));
         }
 
+        // Format long (≥ 20 min) dont les tags nomment un morceau précis : ses tags ne sont pas gardés tels quels (repli
+        // « mix » plus bas) mais vérifiés à l'écoute, et aucun raccourci (tags MB existants, historique non audio,
+        // album, groupe) ne le dispense de cette écoute — demande de l'utilisateur, 2026-12-05.
+        longSongRecheck.set(Boolean.FALSE);
+        final boolean listenFirst = !forceReidentify && existingTags != null
+                && existingTags.durationSec >= Config.get().djMixMinDurationSec()
+                && !looksLikeVideoRip(fichier.getName())
+                && tagsNameASong(existingTags, mb);
+        if (listenFirst) {
+            longSongRecheck.set(Boolean.TRUE);
+            log(I18n.t("  Format long (%d min) dont les tags nomment un morceau (« %s – %s ») → vérification à l'écoute",
+                    existingTags.durationSec / 60, existingTags.artist, existingTags.title));
+        }
+
         // 0. Historique personnel — ce fichier a-t-il déjà été tagué par OpenTagger ?
         //    Confiance totale SEULEMENT si identifié par empreinte audio (songrec/acoustid/mbid).
         //    Si identifié par texte ("text"), SongRec doit vérifier car les tags peuvent être faux.
@@ -1846,7 +1895,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             String cachedSource = cache.getFileTaggingSource(fichier.getAbsolutePath());
             boolean trustedSource = MetadataCache.SOURCE_SONGREC.equals(cachedSource)
                                  || MetadataCache.SOURCE_ACOUSTID.equals(cachedSource)
-                                 || MetadataCache.SOURCE_MBID.equals(cachedSource);
+                                 || (MetadataCache.SOURCE_MBID.equals(cachedSource) && !listenFirst);
             TagInfo hist = cache.getTaggingHistory(knownMbid);
             if (hist != null && (!hist.artist.isBlank() || !hist.title.isBlank())) {
                 if (trustedSource) {
@@ -1873,7 +1922,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // avec un score 100 sans jamais être comparé à l'audio. Une fois confirmé ici, le fichier
         // entre dans l'historique local (étape 0 ci-dessus) : le prochain scan redevient
         // instantané, donc ce coût SongRec n'est payé qu'une fois par fichier, pas à chaque passe.
-        if (!forceReidentify && Config.get().trustExistingMbTags() && existingTags != null
+        if (!forceReidentify && !listenFirst && Config.get().trustExistingMbTags() && existingTags != null
                 && !existingTags.releaseMbid.isBlank()
                 && !existingTags.artist.isBlank()
                 && !existingTags.title.isBlank()
@@ -1959,7 +2008,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // piste). "Forcer le re-taguage" promet une ré-identification par l'audio (SongRec/AcoustID
         // d'abord) — avant ce correctif, la cohérence de groupe répondait avant SongRec et validait
         // un fichier au bon nom mais à l'audio différent (score=92 sans jamais l'écouter).
-        if (!forceReidentify && Config.get().discIdMatchingEnabled() && fichier.getParentFile() != null) {
+        if (!forceReidentify && !listenFirst && Config.get().discIdMatchingEnabled() && fichier.getParentFile() != null) {
             Path folder = fichier.getParentFile().toPath();
             if (!discIdFailedFolders.contains(folder)) {
                 MusicBrainzClient.ReleaseTracklist tl =
@@ -2039,7 +2088,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // (les autres fichiers du dossier attendent ce résultat, les autres dossiers continuent). Après le TOC (durées de
         // tout le disque, plus sûr), avant tout ce qui se décide chanson par chanson. Jamais en re-taguage forcé (même
         // règle que le TOC : « forcer » promet une ré-identification par l'audio). Réglage : matching.album_first.
-        if (!forceReidentify && Config.get().bool("matching.album_first", true) && fichier.getParentFile() != null) {
+        if (!forceReidentify && !listenFirst && Config.get().bool("matching.album_first", true) && fichier.getParentFile() != null) {
             TagInfo t = albumFirstFor(fichier);
             if (t != null) {
                 boolean discogs = t.releaseMbid.isBlank() && !t.discogsId.isBlank();
@@ -2065,7 +2114,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // contre une release trouvée par une autre piste. Contrairement au TOC, s'applique aussi aux
         // groupes éparpillés sur plusieurs dossiers physiques (regroupement par tag album, pas par
         // dossier).
-        if (!forceReidentify && Config.get().discIdMatchingEnabled() && groupKey != null) {
+        if (!forceReidentify && !listenFirst && Config.get().discIdMatchingEnabled() && groupKey != null) {
             String pinnedMbid = groupPinnedRelease.get(groupKey);
             if (pinnedMbid != null && !pinnedTracklistFailed.contains(pinnedMbid)) {
                 MusicBrainzClient.ReleaseTracklist tl = pinnedTracklistCache.computeIfAbsent(pinnedMbid, mbid -> {
@@ -2189,7 +2238,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                     existingTags.durationSec / 60));
             return List.of();
         }
-        if (Config.get().djMixDetectionEnabled()
+        if (Config.get().djMixDetectionEnabled() && !listenFirst
                 && existingTags != null && existingTags.durationSec >= Config.get().djMixMinDurationSec()) {
             // URL YouTube dans le commentaire (yt-dlp et consorts la préservent souvent) : essayée
             // en premier, avant les tags bruts — un titre de vidéo YouTube est généralement plus
@@ -2709,7 +2758,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // autres méthodes. Source dédiée (SOURCE_UNVERIFIED_TAGS, pas SOURCE_TEXT) pour que
         // processEntry() puisse l'exempter du seuil de score habituel (voir plus bas) sans
         // affaiblir ce seuil pour les vraies recherches texte MB.
-        if (results.isEmpty() && !nonLatinInput && Config.get().trustReadableTagsFallback()) {
+        if (results.isEmpty() && !nonLatinInput && !listenFirst && Config.get().trustReadableTagsFallback()) {
             // URL YouTube dans le commentaire, même repli que pour les mixs DJ (voir étape 0.8) —
             // ici aussi essayée en premier, elle peut rescaper un fichier même si artist/title
             // locaux sont vides/génériques (le titre de la vidéo suffit alors à lui seul).

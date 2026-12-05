@@ -1,0 +1,44 @@
+package com.opentagger.ui;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import com.opentagger.MetadataCache;
+import com.opentagger.model.TagInfo;
+import org.junit.Test;
+
+/** Fichiers de 20 min ou plus « tagués » sans que l'écoute l'ait confirmé : revérifiés (demande du 2026-12-05). */
+public class LongFormatRecheckTest {
+
+    private static final long BEFORE = MainFrame.LONG_FORMAT_RECHECK_SINCE - 86_400_000L;
+    private static final long AFTER  = MainFrame.LONG_FORMAT_RECHECK_SINCE + 60_000L;
+
+    private static TagInfo tags(int sec, String recordingMbid) {
+        TagInfo t = new TagInfo();
+        t.artist = "T. Rex";
+        t.title = "Talking to a Critic";
+        t.durationSec = sec;
+        t.recordingMbid = recordingMbid;
+        return t;
+    }
+
+    @Test public void anotherToolsMbidOnALongFileIsRechecked() {
+        assertTrue(MainFrame.needsLongFormatRecheck(tags(1535, "79e74c63"), null));
+        assertTrue(MainFrame.needsLongFormatRecheck(tags(1535, "79e74c63"), new MetadataCache.HistoryRow("text", BEFORE)));
+    }
+
+    @Test public void theOldLongFormatFallbackIsRechecked() {
+        assertTrue(MainFrame.needsLongFormatRecheck(tags(2177, ""), new MetadataCache.HistoryRow("unverified_tags", BEFORE)));
+    }
+
+    @Test public void listenedToOrSavedSinceIsNotRecheckedAgain() {
+        assertFalse(MainFrame.needsLongFormatRecheck(tags(1535, "79e74c63"), new MetadataCache.HistoryRow("acoustid", BEFORE)));
+        assertFalse(MainFrame.needsLongFormatRecheck(tags(1535, "79e74c63"), new MetadataCache.HistoryRow("songrec", BEFORE)));
+        assertFalse(MainFrame.needsLongFormatRecheck(tags(2177, ""), new MetadataCache.HistoryRow("unverified_tags", AFTER)));
+    }
+
+    @Test public void shortFilesAndTagsThatNameNoRecordingAreLeftAlone() {
+        assertFalse(MainFrame.needsLongFormatRecheck(tags(240, "79e74c63"), null));
+        assertFalse(MainFrame.needsLongFormatRecheck(tags(3600, ""), null));
+    }
+}
