@@ -208,6 +208,8 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
                 || ti.country.isBlank()      || ti.releaseType.isBlank() || ti.originalYear.isBlank();
         if (needsMb) {
             TagInfo mbr = null;
+            final int fileSec = ti.durationSec > 0 ? ti.durationSec
+                    : (entry.current != null ? entry.current.durationSec : 0);
 
             // Lookup direct si recordingMbid connu → plus rapide et précis que text search
             // Tout résultat (lookup par MBID comme recherche texte) doit nommer le même artiste ET le même titre
@@ -220,7 +222,11 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
                 log(I18n.t("  MB lookup: %s", ti.recordingMbid));
                 TagInfo full = mb.lookupRecording(ti.recordingMbid);
                 if (full != null && !full.title.isBlank()) {
-                    if (SameSong.matches(ti.artist, ti.title, full.artist, full.title)) {
+                    if (SameSong.matches(ti.artist, ti.title, full.artist, full.title)
+                            && lengthContradicts(fileSec, full.mbDurationSec)) {
+                        log(I18n.t("  MB lookup ⚠ %s – %s dure %s, le fichier %s : ce n'est pas cet enregistrement, ignoré",
+                                full.artist, full.title, mmss(full.mbDurationSec), mmss(fileSec)));
+                    } else if (SameSong.matches(ti.artist, ti.title, full.artist, full.title)) {
                         mbr = full;
                         log(I18n.t("  MB lookup→ %s – %s [%s %s]", full.artist, full.title, full.album, full.year));
                     } else {
@@ -236,13 +242,13 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
                 log(I18n.t("  MB search ignorée : artiste ou titre manquant, impossible de vérifier un résultat"));
             } else if (mbr == null) {
                 log(I18n.t("  MB search: '%s' / '%s'", ti.artist, ti.title));
-                mbr = mbLookup(mb, ti, ti.title);
+                mbr = mbLookup(mb, ti, ti.title, fileSec);
                 // Seulement le featuring : retirer une parenthèse de version (« (Fort Romeau Remix) ») complétait le
                 // fichier avec l'album, l'année et les identifiants d'une AUTRE version — voir MatchScorer.withoutFeaturing().
                 String clean = MatchScorer.withoutFeaturing(ti.title);
                 if (mbr == null && !clean.equals(ti.title.trim())) {
                     log(I18n.t("  MB search (nettoyé): '%s'", clean));
-                    mbr = mbLookup(mb, ti, clean);
+                    mbr = mbLookup(mb, ti, clean, fileSec);
                 }
                 if (mbr == null && !ti.title.isBlank()) {
                     // Dernier essai avec titre tronqué — seuil plus élevé (90%)
@@ -250,7 +256,7 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
                     String[] words = ti.title.split("\\s+");
                     if (words.length > 1) {
                         String short1 = words[0] + " " + words[1];
-                        TagInfo candidate = mbLookupStrict(mb, ti, short1, 90);
+                        TagInfo candidate = mbLookupStrict(mb, ti, short1, 90, fileSec);
                         if (candidate != null && titlesSimilar(ti.title, candidate.title)) {
                             mbr = candidate;
                             log(I18n.t("  MB search (titre court): '%s'", short1));
@@ -430,8 +436,8 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     /** Cherche dans MB et retourne le premier résultat vérifié (score ≥ 70), sinon null. */
-    private TagInfo mbLookup(MusicBrainzClient mb, TagInfo file, String title) {
-        return mbLookupStrict(mb, file, title, 70);
+    private TagInfo mbLookup(MusicBrainzClient mb, TagInfo file, String title, int fileSec) {
+        return mbLookupStrict(mb, file, title, 70, fileSec);
     }
 
     /**
@@ -440,15 +446,37 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
      * titre COMPLET du fichier, pas au titre raccourci de la requête). Les résultats suivants sont aussi regardés :
      * le bon morceau n'est pas toujours le premier.
      */
-    private TagInfo mbLookupStrict(MusicBrainzClient mb, TagInfo file, String title, int minScore) {
+    private TagInfo mbLookupStrict(MusicBrainzClient mb, TagInfo file, String title, int minScore, int fileSec) {
         try {
             for (TagInfo r : mb.searchRecording(file.artist, title)) {
                 if (r.score < minScore) continue;
+                if (lengthContradicts(fileSec, r.mbDurationSec)) {
+                    log(I18n.t("  MB search ⚠ %s – %s écarté : dure %s, le fichier %s", r.artist, r.title,
+                            mmss(r.mbDurationSec), mmss(fileSec)));
+                    continue;
+                }
                 if (isSameSong(file, r)) return r;
                 log(I18n.t("  MB search ⚠ %s – %s écarté : ce n'est pas %s – %s", r.artist, r.title, file.artist, file.title));
             }
         } catch (Exception ignored) {}
         return null;
+    }
+
+    /**
+     * Vrai si le fichier et l'enregistrement MusicBrainz ne peuvent pas être le même son : plus d'une minute ET plus d'un
+     * quart d'écart. Vu en direct le 2026-12-05 : une vidéo YouTube de 25 min dont un autre outil avait rempli les tags
+     * avec « T. Rex – Talking to a Critic » (une interview d'une minute) était complétée avec l'album, la parution et le
+     * genre de T. Rex, parce que l'artiste et le titre du fichier concordaient avec ce MBID. Une durée inconnue (0) ne
+     * contredit rien.
+     */
+    static boolean lengthContradicts(int fileSec, int mbSec) {
+        if (fileSec <= 0 || mbSec <= 0) return false;
+        int d = Math.abs(fileSec - mbSec);
+        return d > 60 && d > 0.25 * Math.max(fileSec, mbSec);
+    }
+
+    private static String mmss(int sec) {
+        return sec <= 0 ? "?" : String.format("%d:%02d", sec / 60, sec % 60);
     }
 
     /** Package-privé pour les tests : le résultat {@code r} décrit-il le morceau du fichier {@code file} ? */

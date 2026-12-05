@@ -1667,14 +1667,28 @@ public class MusicBrainzClient {
         if (artistName == null || artistName.isBlank()) return "";
         String url = mbBaseUrl() + "/artist?query=artist:"
                 + URLEncoder.encode(escapeLucene(artistName), StandardCharsets.UTF_8)
-                + "&limit=1&fmt=json";
+                + "&limit=5&fmt=json";
         HttpResponse<String> resp = getWithRetry(url);
         if (resp == null) return "";
-        JsonNode root = mapper.readTree(resp.body());
-        JsonNode artists = root.path("artists");
-        if (artists.isArray() && artists.size() > 0) {
-            int score = artists.get(0).path("score").asInt(0);
-            if (score >= 80) return JsonText.of(artists.get(0).path("id"), "").trim();
+        return artistIdNamed(mapper.readTree(resp.body()).path("artists"), artistName);
+    }
+
+    /**
+     * Le premier artiste de la réponse qui porte EXACTEMENT ce nom (ou l'a pour alias), casse, accents et ponctuation
+     * ignorés. La note de MusicBrainz seule ne suffit pas : « La Meilleure Version de Moi-Même » (une série télé)
+     * renvoyait le groupe néerlandais « Moi-Même » avec une note ≥ 80 (vu en direct le 2026-12-05).
+     */
+    static String artistIdNamed(JsonNode artists, String artistName) {
+        String want = AlbumMatcher.norm(artistName);
+        if (want.isEmpty() || !artists.isArray()) return "";
+        for (JsonNode a : artists) {
+            if (a.path("score").asInt(0) < 80) continue;
+            boolean same = want.equals(AlbumMatcher.norm(JsonText.of(a.path("name"), "")));
+            for (JsonNode alias : a.path("aliases")) {
+                if (same) break;
+                same = want.equals(AlbumMatcher.norm(JsonText.of(alias.path("name"), "")));
+            }
+            if (same) return JsonText.of(a.path("id"), "").trim();
         }
         return "";
     }
