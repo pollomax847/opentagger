@@ -46,20 +46,10 @@ public class MainFrame extends JFrame {
     // — teinte bleue distincte du vert de TAGGED, pour rester visuellement entre "en attente" et
     // "tagué" (même esprit que COL_PROCESSING, mais persistant plutôt que transitoire).
     private static final Color COL_IDENTIFIED = new Color(60,  140, 220, 45);
-    // Source unique : ThemeManager le réapplique sur CHAQUE thème (Component.accentColor), les
-    // composants dessinés à la main ci-dessous l'utilisent directement — deux constantes séparées
-    // auraient fini par diverger au premier changement de teinte.
-    private static final Color ACCENT         = ThemeManager.ACCENT; // teal
-    private static final Color HEADER_BG      = new Color(0x1E1F22);
-    // Couleurs des chips de statut (bande de stats cliquable) — mêmes constantes utilisées à la
-    // construction (buildStatsStrip()) et à chaque restylage actif/inactif (refreshStats()).
-    private static final Color CHIP_TOTAL      = new Color(0x78909C);
-    private static final Color CHIP_TAGGED     = new Color(0x4CAF50);
-    private static final Color CHIP_IDENTIFIED = new Color(0x42A5F5);
-    private static final Color CHIP_SKIPPED    = new Color(0xFFA726);
-    private static final Color CHIP_ERROR      = new Color(0xEF5350);
-    private static final Color CHIP_PENDING    = new Color(0x90A4AE);
-    private static final Color CHIP_THROUGHPUT = new Color(0xAB47BC);
+    // Accent : ThemeManager.ACCENT (source unique, voir son commentaire).
+    // Couleur des compteurs qui appellent une action (Non identifiés, Erreurs non nuls) — la seule couleur vive de la
+    // bande de filtres.
+    private static final Color FILTER_ALERT = new Color(0xD9653B);
 
     // ── État ─────────────────────────────────────────────────────────────────
     private final FileTableModel tableModel = new FileTableModel();
@@ -78,14 +68,19 @@ public class MainFrame extends JFrame {
     // ── Composants header ────────────────────────────────────────────────────
     // btnRefresh n'est plus fixe (voir buildHeader()) : peut être null si l'utilisateur l'a retiré
     // de la barre d'outils secondaire personnalisable — tout accès doit être null-safe.
-    private JButton    btnTagAll, btnSaveAll, btnCancel, btnTranscode, btnRefresh;
-    // Conteneur des boutons secondaires personnalisables — voir populateSecondaryToolbar().
-    private JPanel     secondaryToolbarPanel;
+    private JButton    btnTagAll, btnSaveAll, btnCancel, btnMore;
+    // Entrées du menu « Plus » (null si retirées des Préférences) — seul setEnabled() leur est appliqué.
+    private AbstractButton btnTranscode, btnRefresh;
+    // Menu des actions secondaires personnalisables — voir populateSecondaryToolbar().
+    private JPopupMenu moreMenu;
     private JLabel     lblMask;
 
     // ── Stats live (chips cliquables = filtre statut, remplace l'ancien menu déroulant) ───
-    private JLabel     lblStatTotal, lblStatTagged, lblStatIdentified, lblStatSkipped,
+    private FilterTab  lblStatTotal, lblStatTagged, lblStatIdentified, lblStatSkipped,
                        lblStatError, lblStatPending;
+    // « ✕ Effacer le filtre » : visible seulement quand un filtre posé ailleurs (motif d'échec, problème « À corriger »)
+    // restreint le tableau sans que la bande de filtres le montre.
+    private JLabel     lblClearFilter;
     private static final int FILTER_ALL = 0, FILTER_PENDING = 1, FILTER_TAGGED = 2,
                               FILTER_SKIPPED = 3, FILTER_ERROR = 4, FILTER_IDENTIFIED = 5;
     private int activeStatusFilter = FILTER_ALL;
@@ -107,7 +102,6 @@ public class MainFrame extends JFrame {
     // chevauchent au fil d'une session d'endurance).
     private final java.util.ArrayDeque<long[]> pendingHistory = new java.util.ArrayDeque<>(); // {tsMs, pending}
     private static final long THROUGHPUT_WINDOW_MS = 12 * 60_000; // 12 min
-    private JLabel lblThroughput;
 
     // ── Table + tri/filtre ────────────────────────────────────────────────────
     private JTable                          table;
@@ -1415,8 +1409,11 @@ public class MainFrame extends JFrame {
      *  prochaine ouverture. Repliage : le diviseur est ramené juste sous le header (sa hauteur
      *  propre ne dépend pas du contenu du journal, donc stable), pour ne laisser dépasser que la
      *  barre de titre — pas 0 pur, sinon le bouton lui-même disparaîtrait avec le reste. */
+    private JPanel journalTools;
+
     private void applyJournalVisibility(boolean visible) {
         if (chkShowJournal != null)   chkShowJournal.setSelected(visible);
+        if (journalTools != null)     journalTools.setVisible(visible);
         if (btnToggleJournal != null) {
             btnToggleJournal.setSelected(visible);
             btnToggleJournal.setText(visible ? I18n.t("▾ Journal") : I18n.t("▸ Journal"));
@@ -1588,78 +1585,70 @@ public class MainFrame extends JFrame {
 
     // ── Barre d'outils (actions principales seulement) ───────────────────────
 
+    /**
+     * En-tête sur une seule ligne (refonte « rétro » du 2026-12-05 — retour utilisateur : « on affiche trop
+     * d'information de partout ») : le nom de l'appli, les quatre actions de tous les jours, un bouton « Plus » pour les
+     * actions secondaires (celles choisies dans Préférences → Barre d'outils, autrefois une rangée de boutons
+     * supplémentaires), et la recherche à droite. « Arrêter » n'apparaît que pendant un traitement.
+     */
     private JPanel buildHeader() {
-        JPanel bar = new JPanel(new BorderLayout(0, 0));
-        bar.setBackground(HEADER_BG);
-        bar.setBorder(new EmptyBorder(0, 0, 0, 0));
+        JPanel bar = new JPanel(new BorderLayout(14, 0));
+        bar.setBorder(new CompoundBorder(
+            new MatteBorder(0, 0, 1, 0, sep()),
+            new EmptyBorder(6, 12, 6, 10)));
 
-        // ── Branding gauche ──────────────────────────────────────────────────
-        // Le VRAI logo (AppIcon : étiquette + double croche), pas un monogramme dessiné à la main —
-        // jusqu'au 2026-09-08 l'en-tête peignait un carré teal avec "OT" dedans pendant qu'AppIcon,
-        // déjà utilisée pour l'icône de fenêtre/barre des tâches, existait à côté sans être
-        // affichée nulle part dans l'interface. Deux identités visuelles pour la même appli, dont
-        // une qui ressemblait à un placeholder (retour utilisateur : "le logo est pas beau").
-        // glyph() et non at() : la variante sans carré de fond — dans une barre d'outils, le carré
-        // arrondi plein de l'icône de fenêtre se lit comme un autocollant posé par-dessus.
-        JLabel logo = new JLabel(new ImageIcon(AppIcon.glyph(30, ACCENT)));
-        logo.setBorder(new EmptyBorder(6, 8, 6, 2));
+        // ── Nom de l'appli : le logo et « OpenTagger » en chasse fixe, la touche rétro ──
+        JLabel logo = new JLabel(new ImageIcon(AppIcon.glyph(24, ThemeManager.ACCENT)));
         JLabel appName = new JLabel("OpenTagger");
-        appName.setForeground(new Color(0xE0E0E0));
-        appName.putClientProperty("FlatLaf.style", "font: bold 15 $defaultFont");
-        appName.setBorder(new EmptyBorder(0, 0, 0, 18));
-
-        JPanel brandPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
-        brandPanel.setBackground(HEADER_BG);
-        brandPanel.setBorder(new EmptyBorder(4, 8, 4, 0));
+        appName.setFont(UiFonts.mono(Font.BOLD, 14f));
+        JPanel brandPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
+        brandPanel.setOpaque(false);
         brandPanel.add(logo);
         brandPanel.add(appName);
+        JPanel brandWrap = new JPanel(new GridBagLayout());   // centré verticalement
+        brandWrap.setOpaque(false);
+        brandWrap.add(brandPanel);
 
-        // ── Actions centre ───────────────────────────────────────────────────
-        JButton btnOpen = accentBtn(I18n.t("Ouvrir dossier"), "Ctrl+O", ToolbarIcon.Kind.FOLDER_OPEN);
+        // ── Actions ──────────────────────────────────────────────────────────
+        JButton btnOpen = headerBtn(I18n.t("Ouvrir dossier"), "Ctrl+O", ToolbarIcon.Kind.FOLDER_OPEN);
         btnOpen.addActionListener(e -> openFolder());
 
         // Fusionné (2026-07-28) : un seul bouton, contextuel — tague la sélection courante du
         // tableau si des lignes sont surlignées (JTable.getSelectedRows()), sinon retombe sur tous
-        // les fichiers COCHÉS (comportement historique de "Tout tagger") — même distinction
-        // sélection/coché que startTagging(selOnly) gère déjà en interne. F6 (tout)/F7 (sélection)
-        // et les entrées de menu correspondantes restent inchangés pour qui veut forcer l'un ou
-        // l'autre explicitement ; ce bouton n'est qu'un raccourci visuel pour le cas courant.
+        // les fichiers COCHÉS. F6 (tout)/F7 (sélection) restent disponibles.
         btnTagAll    = headerBtn(I18n.t("Analyser"), I18n.t(
                 "Analyser la sélection si des lignes sont surlignées dans le tableau, "
                 + "sinon tous les fichiers cochés (F6 = tout, F7 = sélection)"), ToolbarIcon.Kind.TAG);
-        btnSaveAll   = headerBtn(I18n.t("Enregistrer tout"), I18n.t("Écrire sur le disque les fichiers identifiés, cochés (F8)"), ToolbarIcon.Kind.SAVE);
-        // Masqué par défaut : l'auto-enregistrement (chkAutoSaveEnabled, actif par défaut) s'en
-        // charge déjà — bouton redondant tant qu'il l'est. Réapparaît si désactivé dans le menu
-        // Tagger. F8 (raccourci clavier) reste fonctionnel dans les deux cas, juste le bouton
-        // visuel qui se masque.
+        // Seul bouton à l'accent : c'est l'action qui attend l'utilisateur (aperçu avant enregistrement). Masqué quand
+        // l'enregistrement automatique s'en charge (voir saveButtonVisible()) ; F8 marche dans tous les cas.
+        btnSaveAll   = accentBtn(I18n.t("Enregistrer tout"), I18n.t("Écrire sur le disque les fichiers identifiés, cochés (F8)"), ToolbarIcon.Kind.SAVE);
         btnSaveAll.setVisible(saveButtonVisible());
         btnCancel    = headerBtn(I18n.t("Arrêter"), I18n.t("Annuler le traitement en cours"), ToolbarIcon.Kind.STOP);
         btnTagAll.addActionListener(e -> startTagging(table.getSelectedRowCount() > 0));
         btnSaveAll.addActionListener(e -> saveAll());
         btnCancel.addActionListener(e -> stopAll());
+        // Visible seulement quand il sert : un bouton grisé en permanence n'apprend rien.
+        btnCancel.addPropertyChangeListener("enabled", e -> btnCancel.setVisible(btnCancel.isEnabled()));
         btnCancel.setEnabled(false);
+        btnCancel.setVisible(false);
 
-        JPanel actionsPanel = new JPanel(new WrapLayout(FlowLayout.CENTER, 6, 6));
-        actionsPanel.setBackground(HEADER_BG);
+        // Actions secondaires (Préférences → Barre d'outils) : dans un menu « Plus », plus en rangée de boutons.
+        btnMore = headerBtn(I18n.t("Plus"), I18n.t("Autres actions (à choisir dans Préférences → Barre d'outils)"), null);
+        btnMore.setText(I18n.t("Plus") + "  ▾");
+        moreMenu = new JPopupMenu();
+        btnMore.addActionListener(e -> moreMenu.show(btnMore, 0, btnMore.getHeight()));
+        populateSecondaryToolbar();
+
+        JPanel actionsPanel = new JPanel(new WrapLayout(FlowLayout.LEFT, 6, 0));
+        actionsPanel.setOpaque(false);
         actionsPanel.add(btnOpen);
-        actionsPanel.add(vSep());
         actionsPanel.add(btnTagAll);
         actionsPanel.add(btnSaveAll);
         actionsPanel.add(btnCancel);
+        actionsPanel.add(btnMore);
 
-        // Actions secondaires personnalisables (façon Picard, onglet "Barre d'outils des
-        // actions") — voir toolbarActionRegistry() / Config.toolbarActions(). Les boutons d'état
-        // ci-dessus (Ouvrir/Tout tagger/Tagger la sélection/Enregistrer tout/Annuler) restent
-        // fixes : trop couplés à resetBtns()/launchForcedTagging() pour être rendus optionnels
-        // sans risque. Dans un panneau à part (secondaryToolbarPanel) plutôt que directement dans
-        // actionsPanel : permet de tout reconstruire en un removeAll()/repopulate depuis
-        // populateSecondaryToolbar() (rappelée après Préférences) sans toucher aux boutons fixes.
-        secondaryToolbarPanel = new JPanel(new WrapLayout(FlowLayout.CENTER, 6, 6));
-        secondaryToolbarPanel.setBackground(HEADER_BG);
-        actionsPanel.add(secondaryToolbarPanel);
-        populateSecondaryToolbar();
-
-        // ── Droite : undo/redo (boutons conservés pour updateUndoButtons) ────
+        // ── Annuler / rétablir : boutons gardés hors écran pour updateUndoButtons() (Ctrl+Z / Ctrl+Y et le menu
+        //    Édition s'en chargent) ──
         btnUndo = iconBtn("↩", I18n.t("Annuler (Ctrl+Z)"));
         btnRedo = iconBtn("↪", I18n.t("Rétablir (Ctrl+Y)"));
         btnUndo.addActionListener(e -> performUndo());
@@ -1667,22 +1656,69 @@ public class MainFrame extends JFrame {
         btnUndo.setEnabled(false);
         btnRedo.setEnabled(false);
 
-        JPanel rightPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 6));
-        rightPanel.setBackground(HEADER_BG);
+        bar.add(brandWrap,          BorderLayout.WEST);
+        bar.add(actionsPanel,       BorderLayout.CENTER);
+        bar.add(buildSearchField(), BorderLayout.EAST);
+        return bar;
+    }
 
-        bar.add(brandPanel,  BorderLayout.WEST);
-        bar.add(actionsPanel, BorderLayout.CENTER);
-        bar.add(rightPanel,  BorderLayout.EAST);
+    /**
+     * Recherche (en haut à droite) : la croix d'effacement est dans le champ, et le choix du champ cherché (« Tous les
+     * champs », « Artiste »…) est un petit menu au bout du champ au lieu d'une liste déroulante et d'un bouton ✕ à côté.
+     * {@link #cbFilterField} reste le modèle de ce choix (lu par applyFilter()), il n'est simplement plus affiché.
+     */
+    private JComponent buildSearchField() {
+        tfFilter = new JTextField(18);
+        tfFilter.putClientProperty("JTextField.placeholderText", I18n.t("Rechercher…"));
+        tfFilter.putClientProperty("JTextField.leadingIcon",
+                new ToolbarIcon(ToolbarIcon.Kind.SEARCH, SectionHeading.muted(), 13));
+        tfFilter.putClientProperty("JTextField.showClearButton", true);
+        tfFilter.putClientProperty("JTextField.clearCallback", (Runnable) this::clearAllFilters);
+        cbFilterField = new JComboBox<>(new String[]{
+            I18n.t("Tous les champs"), I18n.t("Artiste"), I18n.t("Artiste album"), I18n.t("Titre"),
+            I18n.t("Album"), I18n.t("Année"), I18n.t("Genre"), I18n.t("Piste")});
 
-        // Ligne de séparation basse
-        JPanel wrapper = new JPanel(new BorderLayout());
-        wrapper.setBackground(HEADER_BG);
-        wrapper.add(bar, BorderLayout.CENTER);
-        JPanel sep = new JPanel();
-        sep.setBackground(ACCENT.darker().darker());
-        sep.setPreferredSize(new Dimension(0, 2));
-        wrapper.add(sep, BorderLayout.SOUTH);
-        return wrapper;
+        JButton btnField = new JButton("▾");
+        btnField.putClientProperty("JButton.buttonType", "toolBarButton");
+        btnField.setFocusable(false);
+        btnField.setToolTipText(I18n.t("Chercher dans : %s", cbFilterField.getItemAt(0)));
+        JPopupMenu fieldMenu = new JPopupMenu();
+        ButtonGroup group = new ButtonGroup();
+        for (int i = 0; i < cbFilterField.getItemCount(); i++) {
+            final int idx = i;
+            String name = cbFilterField.getItemAt(i);
+            JRadioButtonMenuItem item = new JRadioButtonMenuItem(name, i == 0);
+            item.addActionListener(e -> {
+                cbFilterField.setSelectedIndex(idx);   // son écouteur relance applyFilter()
+                btnField.setText(idx == 0 ? "▾" : name + " ▾");
+                btnField.setToolTipText(I18n.t("Chercher dans : %s", name));
+            });
+            group.add(item);
+            fieldMenu.add(item);
+        }
+        btnField.addActionListener(e -> fieldMenu.show(btnField, 0, btnField.getHeight()));
+        tfFilter.putClientProperty("JTextField.trailingComponent", btnField);
+
+        tfFilter.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
+            public void insertUpdate(javax.swing.event.DocumentEvent e)  { applyFilter(); }
+            public void removeUpdate(javax.swing.event.DocumentEvent e)  { applyFilter(); }
+            public void changedUpdate(javax.swing.event.DocumentEvent e) { applyFilter(); }
+        });
+        cbFilterField.addActionListener(e -> applyFilter());
+
+        JPanel wrap = new JPanel(new GridBagLayout());   // centré verticalement, largeur fixe
+        wrap.setOpaque(false);
+        wrap.add(tfFilter);
+        return wrap;
+    }
+
+    /** Efface la recherche ET les filtres posés ailleurs (statut, motif d'échec, fichiers d'un problème « À corriger »). */
+    private void clearAllFilters() {
+        tfFilter.setText("");
+        activeStatusFilter = FILTER_ALL;
+        activeSkipReasonFilter = null;
+        activeEntryFilter = null;
+        applyFilter();
     }
 
     /** Une action pouvant apparaître dans la barre d'outils secondaire (voir Config.toolbarActions). */
@@ -1797,6 +1833,7 @@ public class MainFrame extends JFrame {
         TagInfo ti = e.activeTags();
         setFilePathLabel("  " + (e.currentPath != null ? e.currentPath : e.file.toPath()).toAbsolutePath());
         detailPanel.populate(ti);
+        showFileDetail(true);
         loadCoverThumb(e.currentPath != null ? e.currentPath.toFile() : e.file);
         setStatus(I18n.t("Cover Flow — %d / %d — %s", index + 1, total, tile.title()));
     }
@@ -1811,25 +1848,26 @@ public class MainFrame extends JFrame {
      *  Préférences sauvegardées où la liste a changé (voir le callback passé à SettingsDialog),
      *  pour que l'ajout/retrait d'un bouton soit visible immédiatement, sans redémarrage. */
     private void populateSecondaryToolbar() {
-        secondaryToolbarPanel.removeAll();
+        moreMenu.removeAll();
         btnRefresh = null;
         btnTranscode = null; // ré-évalués ci-dessous — peuvent disparaître si retirés des Préférences
         String[] secondary = Config.get().toolbarActions();
-        if (secondary.length > 0) secondaryToolbarPanel.add(vSep());
         for (String id : secondary) {
             ToolbarAction action = findToolbarAction(id.trim());
             if (action == null) continue;
-            JButton btn = secondaryBtn(action.label(), action.tooltip(), secondaryIconFor(action.id()));
-            btn.addActionListener(e -> action.handler().run());
-            if ("transcode".equals(action.id())) btnTranscode = btn; // conservé : lu par transcodeFiles()
+            JMenuItem item = new JMenuItem(action.label());
+            item.setToolTipText(action.tooltip());
+            ToolbarIcon.Kind kind = secondaryIconFor(action.id());
+            if (kind != null) item.setIcon(new ToolbarIcon(kind, iconColor(), 14));
+            item.addActionListener(e -> action.handler().run());
+            if ("transcode".equals(action.id())) btnTranscode = item; // conservé : lu par transcodeFiles()
             if ("refreshFolders".equals(action.id())) {
-                btnRefresh = btn; // conservé : lu par plusieurs call sites (enable/disable selon contenu)
+                btnRefresh = item; // conservé : lu par plusieurs call sites (enable/disable selon contenu)
                 btnRefresh.setEnabled(!tableModel.allEntries().isEmpty());
             }
-            secondaryToolbarPanel.add(btn);
+            moreMenu.add(item);
         }
-        secondaryToolbarPanel.revalidate();
-        secondaryToolbarPanel.repaint();
+        btnMore.setVisible(moreMenu.getComponentCount() > 0);
     }
 
 
@@ -1842,8 +1880,10 @@ public class MainFrame extends JFrame {
         b.setToolTipText(tip);
         b.setFocusPainted(false);
         b.putClientProperty("FlatLaf.style",
-            "background: #4DB6AC; foreground: #1E1F22; font: bold 12 $defaultFont");
-        if (icon != null) { b.setIcon(new ToolbarIcon(icon, new Color(0x1E1F22))); b.setIconTextGap(7); }
+            "background: " + ThemeManager.accentHex() + "; foreground: "
+            + String.format("#%06X", ThemeManager.onAccent().getRGB() & 0xFFFFFF)
+            + "; borderColor: " + ThemeManager.accentHex() + "; font: bold $defaultFont");
+        if (icon != null) { b.setIcon(new ToolbarIcon(icon, ThemeManager.onAccent())); b.setIconTextGap(7); }
         return b;
     }
 
@@ -1863,7 +1903,7 @@ public class MainFrame extends JFrame {
             "foreground: $Label.foreground; borderWidth: 1; borderColor: $Component.borderColor; "
             + "background: lighten($Panel.background,7%,autoInverse); "
             + "hoverBackground: lighten($Panel.background,12%,autoInverse); "
-            + "pressedBackground: darken($Panel.background,4%,autoInverse); arc: 6");
+            + "pressedBackground: darken($Panel.background,4%,autoInverse)");
         if (icon != null) { b.setIcon(new ToolbarIcon(icon, iconColor())); b.setIconTextGap(7); }
         return b;
     }
@@ -1930,156 +1970,123 @@ public class MainFrame extends JFrame {
 
     // ── Bande de statistiques live ────────────────────────────────────────────
 
+    /**
+     * Bande de filtres sous l'en-tête (refonte « rétro » du 2026-12-05) : des onglets texte « TOUT 39 987 ·
+     * IDENTIFIÉS 870 · … » au lieu de sept pastilles encadrées plus une pastille de débit. Un compteur à zéro disparaît
+     * (sauf « Tout »), le filtre actif est souligné à l'accent, seuls Non identifiés / Erreurs non nuls prennent une
+     * couleur. Le débit et le temps restant, déjà sur la carte « En cours », sont dans l'infobulle de « En attente ».
+     */
     private JPanel buildStatsStrip() {
-        JPanel p = new JPanel(new WrapLayout(FlowLayout.LEFT, 6, 5));
-        p.setBackground(new Color(0x252527));
-        p.setBorder(new MatteBorder(0, 0, 1, 0, new Color(0x3A3B3E)));
+        JPanel p = new JPanel(new WrapLayout(FlowLayout.LEFT, 2, 0));
+        p.setBorder(new CompoundBorder(
+            new MatteBorder(0, 0, 1, 0, sep()),
+            new EmptyBorder(0, 8, 0, 8)));
 
-        // Chips cliquables : cliquer filtre directement par statut (remplace l'ancien menu
-        // déroulant "Statut :" — même filtre au final (applyFilter()/RowFilter sur la colonne
-        // statut), juste déclenché en cliquant le chip coloré plutôt qu'un JComboBox séparé.
-        // "Total" réinitialise (montre tout) ; les autres basculent (recliquer désactive).
-        lblStatTotal      = statChip(I18n.t("Total"),        "0",  CHIP_TOTAL,      FILTER_ALL);
-        // "Identifiés" (IDENTIFIED, façon Picard : pas encore écrit sur le disque, voir
-        // FileEntry.Status.IDENTIFIED) — à ne pas confondre avec "Non identifiés" (SKIPPED,
-        // ci-dessous) qui désigne l'échec total d'identification.
-        lblStatIdentified = statChip(I18n.t("Identifiés"),   "0",  CHIP_IDENTIFIED, FILTER_IDENTIFIED);
-        lblStatTagged     = statChip(I18n.t("Tagués"),        "0",  CHIP_TAGGED,  FILTER_TAGGED);
-        lblStatSkipped    = statChip(I18n.t("Non identifiés"),"0",  CHIP_SKIPPED, FILTER_SKIPPED);
-        lblStatError      = statChip(I18n.t("Erreurs"),       "0",  CHIP_ERROR,   FILTER_ERROR);
-        lblStatPending    = statChip(I18n.t("En attente"),    "0",  CHIP_PENDING, FILTER_PENDING);
-        // Non cliquable (pas de statut à filtrer dessus) — débit/ETA globaux, calculés sur une
-        // fenêtre glissante dans refreshStats(), voir throughputText().
-        lblThroughput     = infoChip("…", CHIP_THROUGHPUT);
+        lblStatTotal      = new FilterTab(I18n.t("Tout"),           FILTER_ALL,        true);
+        // "Identifiés" (IDENTIFIED, façon Picard : pas encore écrit sur le disque) — à ne pas confondre avec
+        // "Non identifiés" (SKIPPED) qui désigne l'échec total d'identification.
+        lblStatIdentified = new FilterTab(I18n.t("Identifiés"),     FILTER_IDENTIFIED, false);
+        lblStatTagged     = new FilterTab(I18n.t("Tagués"),         FILTER_TAGGED,     false);
+        lblStatSkipped    = new FilterTab(I18n.t("Non identifiés"), FILTER_SKIPPED,    false);
+        lblStatError      = new FilterTab(I18n.t("Erreurs"),        FILTER_ERROR,      false);
+        lblStatPending    = new FilterTab(I18n.t("En attente"),     FILTER_PENDING,    false);
+        for (FilterTab t : new FilterTab[]{lblStatTotal, lblStatIdentified, lblStatTagged,
+                lblStatSkipped, lblStatError, lblStatPending}) p.add(t);
 
-        p.add(new JLabel("  "));
-        p.add(lblStatTotal);
-        p.add(sep3());
-        p.add(lblStatIdentified);
-        p.add(lblStatTagged);
-        p.add(lblStatSkipped);
-        p.add(lblStatError);
-        p.add(lblStatPending);
-        p.add(sep3());
-        p.add(lblThroughput);
-
-        // Recherche + champ ciblé — regroupés ici avec les chips plutôt que sur une 2e ligne
-        // séparée (l'ancienne "barre de filtre" faisait doublon visuel avec les chips juste
-        // au-dessus). Le filtre "Statut :" (JComboBox) a disparu, remplacé par les chips.
-        p.add(new JSeparator(JSeparator.VERTICAL));
-        tfFilter = new JTextField(16);
-        tfFilter.putClientProperty("JTextField.placeholderText", I18n.t("Rechercher…"));
-        // Icône loupe intégrée au champ (FlatLaf.leadingIcon) plutôt qu'un JLabel séparé à côté —
-        // repère visuel immédiat pour "ceci est une recherche", cohérent avec le reste des icônes
-        // vectorielles de l'appli. Purement cosmétique, aucun changement de comportement.
-        tfFilter.putClientProperty("JTextField.leadingIcon",
-                new ToolbarIcon(ToolbarIcon.Kind.SEARCH, new Color(0x90A4AE), 13));
-        cbFilterField = new JComboBox<>(new String[]{
-            I18n.t("Tous les champs"), I18n.t("Artiste"), I18n.t("Artiste album"), I18n.t("Titre"),
-            I18n.t("Album"), I18n.t("Année"), I18n.t("Genre"), I18n.t("Piste")});
-        JButton btnClearFilter = new JButton("✕");
-        btnClearFilter.setFont(btnClearFilter.getFont().deriveFont(10f));
-        btnClearFilter.setToolTipText(I18n.t("Effacer les filtres"));
-
-        tfFilter.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
-            public void insertUpdate(javax.swing.event.DocumentEvent e)  { applyFilter(); }
-            public void removeUpdate(javax.swing.event.DocumentEvent e)  { applyFilter(); }
-            public void changedUpdate(javax.swing.event.DocumentEvent e) { applyFilter(); }
+        lblClearFilter = new JLabel(I18n.t("✕ Effacer le filtre"));
+        lblClearFilter.setForeground(ThemeManager.ACCENT);
+        lblClearFilter.setBorder(new EmptyBorder(7, 12, 7, 6));
+        lblClearFilter.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        lblClearFilter.setVisible(false);
+        lblClearFilter.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mouseClicked(java.awt.event.MouseEvent e) { clearAllFilters(); }
         });
-        cbFilterField.addActionListener(e -> applyFilter());
-        btnClearFilter.addActionListener(e -> {
-            tfFilter.setText("");
-            activeStatusFilter = FILTER_ALL;
-            activeSkipReasonFilter = null;
-            activeEntryFilter = null;
-            applyFilter();
-        });
-
-        p.add(tfFilter);
-        p.add(cbFilterField);
-        p.add(btnClearFilter);
-        // Bascule de vue (Liste/Arborescence/Cover Flow) déplacée dans le menu "Affichage" —
-        // retour utilisateur explicite : pas sur l'écran principal au milieu des chips/filtre,
-        // voir buildMenuAffichage().
+        p.add(lblClearFilter);
         return p;
     }
 
-    private JLabel statChip(String label, String val, Color color, int filterIndex) {
-        JLabel l = new JLabel(label + "  " + val);
-        l.putClientProperty("FlatLaf.style", "font: bold 11 $defaultFont");
-        l.setOpaque(true);
-        l.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        l.setToolTipText(filterIndex == FILTER_ALL
-            ? I18n.t("Cliquer pour tout afficher")
-            : I18n.t("Cliquer pour filtrer sur ce statut (recliquer pour désactiver)"));
-        l.addMouseListener(new java.awt.event.MouseAdapter() {
-            @Override public void mouseClicked(java.awt.event.MouseEvent e) {
-                activeStatusFilter = (filterIndex == FILTER_ALL) ? FILTER_ALL
-                    : (activeStatusFilter == filterIndex ? FILTER_ALL : filterIndex);
-                activeSkipReasonFilter = null;
-                activeEntryFilter = null;
-                applyFilter();
-            }
-        });
-        styleChip(l, color, false, false);
-        return l;
-    }
-
-    /** Variante non cliquable de {@link #statChip} — pas de MouseListener/curseur main, pas de
-     *  sémantique active/inactive (toujours rendu dans son style "inactif", il n'y a pas de filtre
-     *  associé à activer/désactiver) : réservé aux chips purement informatifs comme le débit/ETA. */
-    private JLabel infoChip(String val, Color color) {
-        JLabel l = new JLabel(val);
-        l.putClientProperty("FlatLaf.style", "font: bold 11 $defaultFont");
-        l.setOpaque(true);
-        l.setToolTipText(I18n.t("Débit et temps restant estimé, sur les ~12 dernières minutes"));
-        styleChip(l, color, false, false);
-        return l;
-    }
-
     /**
-     * Apparence d'un chip — trois états seulement, volontairement :
-     * <ul>
-     *   <li><b>normal</b> : chrome entièrement neutre, aucune couleur de catégorie ;</li>
-     *   <li><b>alerte</b> : compteur non nul sur Erreurs / Non identifiés → texte coloré, la
-     *       couleur redevient un signal qu'on remarque ;</li>
-     *   <li><b>actif</b> : filtre appliqué → fond accent plein, une seule teinte dans toute l'appli.</li>
-     * </ul>
-     *
-     * <p>Avant ce correctif (2026-09-08), chaque chip portait SA propre bordure néon plus un relief
-     * 3D : sept couleurs saturées de poids identique alignées en haut de l'écran, plus le bouton
-     * Journal vert et l'accent teal — l'œil n'avait nulle part où se poser et la couleur ne
-     * signalait plus rien puisque tout était coloré. Diagnostic posé en regardant une capture de
-     * l'appli après un retour utilisateur qu'il ne parvenait pas à formuler ("le logo est pas beau,
-     * qqch me saoule, impossible à t'expliquer").
-     *
-     * <p>Les teintes viennent du THÈME courant (UIManager) et non plus de gris sombres codés en
-     * dur : depuis l'ajout du sélecteur de thèmes (voir ThemeManager), un 0x252527 en dur donnait
-     * des pastilles anthracite sur fond blanc en thème clair.
+     * Un filtre de la bande : libellé en petites capitales espacées, nombre en chiffres à chasse fixe (le compteur d'une
+     * platine plutôt qu'une pastille). Cliquer filtre sur ce statut, recliquer revient à « Tout ».
      */
-    private void styleChip(JLabel chip, Color color, boolean active, boolean alert) {
-        Color panelBg = UIManager.getColor("Panel.background");
-        Color borderC = UIManager.getColor("Component.borderColor");
-        Color textC   = UIManager.getColor("Label.foreground");
-        if (panelBg == null) panelBg = new Color(0x252527);
-        if (borderC == null) borderC = new Color(0x3A3A3E);
-        if (textC   == null) textC   = Color.LIGHT_GRAY;
+    private final class FilterTab extends JComponent {
+        private final String label;
+        private final int filterIndex;
+        private final boolean alwaysShown;
+        private String count = "0";
+        private boolean active, alert, hover;
 
-        // Fond légèrement détaché du panneau (plus clair en thème sombre, plus foncé en clair) —
-        // suffisant pour lire "pastille" sans avoir besoin d'une bordure colorée pour la délimiter.
-        boolean dark = com.formdev.flatlaf.FlatLaf.isLafDark();
-        Color chipBg = blend(panelBg, new Color(dark ? 255 : 0, dark ? 255 : 0, dark ? 255 : 0, 18));
+        FilterTab(String label, int filterIndex, boolean alwaysShown) {
+            this.label = label.toUpperCase(java.util.Locale.ROOT);
+            this.filterIndex = filterIndex;
+            this.alwaysShown = alwaysShown;
+            setOpaque(false);
+            setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+            setToolTipText(filterIndex == FILTER_ALL
+                ? I18n.t("Cliquer pour tout afficher")
+                : I18n.t("Cliquer pour filtrer sur ce statut (recliquer pour désactiver)"));
+            addMouseListener(new java.awt.event.MouseAdapter() {
+                @Override public void mouseClicked(java.awt.event.MouseEvent e) {
+                    activeStatusFilter = (filterIndex == FILTER_ALL) ? FILTER_ALL
+                        : (activeStatusFilter == filterIndex ? FILTER_ALL : filterIndex);
+                    activeSkipReasonFilter = null;
+                    activeEntryFilter = null;
+                    applyFilter();
+                }
+                @Override public void mouseEntered(java.awt.event.MouseEvent e) { hover = true;  repaint(); }
+                @Override public void mouseExited (java.awt.event.MouseEvent e) { hover = false; repaint(); }
+            });
+        }
 
-        chip.setBackground(active ? ACCENT : chipBg);
-        chip.setForeground(active ? Color.WHITE : (alert ? color : textC));
-        chip.setBorder(new CompoundBorder(
-            new LineBorder(active ? ACCENT : borderC, 1, true),
-            new EmptyBorder(2, 8, 2, 8)));
-    }
+        /** Ne touche à l'affichage que si quelque chose a changé (appelé à chaque refreshStats()). */
+        void update(String newCount, boolean newActive, boolean newAlert, boolean nonZero) {
+            boolean show = alwaysShown || nonZero || newActive;
+            boolean resize = !newCount.equals(count) || show != isVisible();
+            if (!resize && newActive == active && newAlert == alert) return;
+            count = newCount;
+            active = newActive;
+            alert = newAlert;
+            if (show != isVisible()) setVisible(show);
+            if (resize) revalidate();
+            repaint();
+        }
 
-    private JLabel sep3() {
-        JLabel l = new JLabel("  ");
-        return l;
+        private Font labelFont() { return UiFonts.caps(UIManager.getFont("Label.font"), 10.5f); }
+        private Font countFont() { return UiFonts.mono(Font.PLAIN, 12.5f); }
+
+        @Override public Dimension getPreferredSize() {
+            FontMetrics fl = getFontMetrics(labelFont()), fc = getFontMetrics(countFont());
+            return new Dimension(10 + fl.stringWidth(label) + 7 + fc.stringWidth(count) + 10, 30);
+        }
+
+        @Override protected void paintComponent(Graphics g0) {
+            Graphics2D g = (Graphics2D) g0.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                Color fg = UIManager.getColor("Label.foreground");
+                if (fg == null) fg = Color.LIGHT_GRAY;
+                Color muted = SectionHeading.muted();
+                Color accent = ThemeManager.ACCENT;
+
+                g.setFont(labelFont());
+                FontMetrics fl = g.getFontMetrics();
+                int base = (getHeight() + fl.getAscent() - fl.getDescent()) / 2;
+                g.setColor(active ? accent : hover ? fg : muted);
+                g.drawString(label, 10, base);
+
+                int x = 10 + fl.stringWidth(label) + 7;
+                g.setFont(countFont());
+                g.setColor(active ? accent : alert ? FILTER_ALERT : fg);
+                g.drawString(count, x, base);
+
+                if (active) {
+                    g.setColor(accent);
+                    g.fillRect(6, getHeight() - 2, getWidth() - 12, 2);
+                }
+            } finally {
+                g.dispose();
+            }
+        }
     }
 
     /** Nouveau chemin de {@code p} si lui-même ou l'un de ses dossiers a été déplacé (voir LibraryTidy), sinon null. */
@@ -2162,7 +2169,7 @@ public class MainFrame extends JFrame {
             if (loaded == 0) {
                 lblLibrarySize.setVisible(false);
             } else {
-                lblLibrarySize.setText(I18n.t("Bibliothèque : %s (%s fichiers)",
+                lblLibrarySize.setText(I18n.t("%s · %s fichiers",
                         com.opentagger.ByteFormat.format(libraryBytes), number(loaded)));
                 lblLibrarySize.setVisible(true);
             }
@@ -2173,12 +2180,16 @@ public class MainFrame extends JFrame {
         int modelTotal = tableModel.totalCount();
         String totalText = (tableModel.isFiltered() && total != modelTotal)
                 ? number(total) + " / " + number(modelTotal) : number(total);
-        lblStatTotal     .setText(I18n.t("Total  %s", totalText));
-        lblStatIdentified.setText(I18n.t("Identifiés  %s", number(identified)));
-        lblStatTagged    .setText(I18n.t("Tagués  %s", number(tagged)));
-        lblStatSkipped   .setText(I18n.t("Non identifiés  %s", number(skipped)));
-        lblStatError     .setText(I18n.t("Erreurs  %s", number(error)));
-        lblStatPending   .setText(I18n.t("En attente  %s", number(pending)));
+        // Compteur actif = le filtre statut appliqué. « Alerte » (nombre coloré) réservée aux DEUX compteurs qui
+        // appellent vraiment une action, et seulement s'ils sont non nuls. Un compteur à zéro disparaît (sauf « Tout »).
+        lblStatTotal     .update(totalText,            activeStatusFilter == FILTER_ALL,        false, true);
+        lblStatIdentified.update(number(identified),   activeStatusFilter == FILTER_IDENTIFIED, false, identified > 0);
+        lblStatTagged    .update(number(tagged),       activeStatusFilter == FILTER_TAGGED,     false, tagged > 0);
+        lblStatSkipped   .update(number(skipped),      activeStatusFilter == FILTER_SKIPPED,    skipped > 0, skipped > 0);
+        lblStatError     .update(number(error),        activeStatusFilter == FILTER_ERROR,      error > 0, error > 0);
+        lblStatPending   .update(number(pending),      activeStatusFilter == FILTER_PENDING,    false, pending > 0);
+        if (lblClearFilter != null)
+            lblClearFilter.setVisible(activeSkipReasonFilter != null || activeEntryFilter != null);
 
         // Échantillon débit/ETA — voir throughputText(). O(1), aucune passe supplémentaire sur la
         // table (pending déjà calculé ci-dessus).
@@ -2186,21 +2197,11 @@ public class MainFrame extends JFrame {
         pendingHistory.addLast(new long[]{nowMs, pending});
         while (!pendingHistory.isEmpty() && nowMs - pendingHistory.peekFirst()[0] > THROUGHPUT_WINDOW_MS)
             pendingHistory.removeFirst();
-        // « ⚡ … » sans mesure (rien n'avance encore, ou fenêtre trop courte) : masqué plutôt qu'affiché vide.
+        // Débit et temps restant (fenêtre glissante) : dans l'infobulle de « En attente », plus en pastille.
         String rate = throughputText(pending);
-        lblThroughput.setText(groupDigits(rate));
-        lblThroughput.setVisible(!rate.endsWith("…"));
-
-        // Chip actif = celui qui correspond au filtre statut actuellement appliqué. L'état "alerte"
-        // (texte coloré) est réservé aux DEUX compteurs qui appellent vraiment une action, et
-        // seulement s'ils sont non nuls : une pastille "Erreurs 0" en rouge permanent était du bruit,
-        // pas une information.
-        styleChip(lblStatTotal,      CHIP_TOTAL,      activeStatusFilter == FILTER_ALL,        false);
-        styleChip(lblStatIdentified, CHIP_IDENTIFIED, activeStatusFilter == FILTER_IDENTIFIED, false);
-        styleChip(lblStatTagged,     CHIP_TAGGED,     activeStatusFilter == FILTER_TAGGED,     false);
-        styleChip(lblStatSkipped,    CHIP_SKIPPED,    activeStatusFilter == FILTER_SKIPPED,    skipped > 0);
-        styleChip(lblStatError,      CHIP_ERROR,      activeStatusFilter == FILTER_ERROR,      error > 0);
-        styleChip(lblStatPending,    CHIP_PENDING,    activeStatusFilter == FILTER_PENDING,    false);
+        lblStatPending.setToolTipText(rate.endsWith("…")
+            ? I18n.t("Cliquer pour filtrer sur ce statut (recliquer pour désactiver)")
+            : I18n.t("Débit et temps restant estimé, sur les ~12 dernières minutes : %s", groupDigits(rate)));
     }
 
     // ── Split pane table / détail ─────────────────────────────────────────────
@@ -2227,7 +2228,7 @@ public class MainFrame extends JFrame {
                 if (getRowCount() > 0) return;
                 Graphics2D g2 = (Graphics2D) g.create();
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                g2.setColor(new Color(0x6E6E72));
+                g2.setColor(SectionHeading.muted());
                 String line1 = I18n.t("Aucun fichier chargé");
                 String line2 = I18n.t("Ctrl+O ou glissez-déposer un dossier ici pour commencer");
                 Rectangle vis = getVisibleRect();
@@ -2513,6 +2514,62 @@ public class MainFrame extends JFrame {
 
         for (int i = 1; i < cm.getColumnCount(); i++)
             cm.getColumn(i).setCellRenderer(renderer);
+        cm.getColumn(0).setCellRenderer(new CheckCellRenderer());
+    }
+
+    /**
+     * Case « à traiter » de la première colonne, dessinée en sourdine (2026-12-05) : sur des dizaines de milliers de
+     * lignes presque toutes cochées, une colonne de cases pleines à l'accent était l'élément le plus voyant de l'écran
+     * pour l'information la moins utile. Cochée : petite case pleine de la couleur du texte atténuée ; décochée : case
+     * vide bordée — l'exception (décochée) reste celle qu'on repère. Le clic passe toujours par l'éditeur standard.
+     */
+    private final class CheckCellRenderer extends JComponent implements TableCellRenderer {
+        private boolean checked, selectedRow;
+        private Color bg, fg;
+
+        @Override public Component getTableCellRendererComponent(JTable t, Object v, boolean sel, boolean foc,
+                                                                 int row, int col) {
+            checked = Boolean.TRUE.equals(v);
+            selectedRow = sel;
+            if (sel) {
+                bg = t.getSelectionBackground();
+                fg = t.getSelectionForeground();
+            } else {
+                int mr = t.convertRowIndexToModel(row);
+                if (viewMode == ViewMode.GROUPED) {
+                    bg = albumTreeModel.isHeaderRow(mr) ? t.getBackground().darker()
+                            : rowBg(albumTreeModel.statusOfMemberRow(mr), row);
+                } else {
+                    bg = rowBg(tableModel.get(mr).status, row);
+                }
+                fg = t.getForeground();
+            }
+            return this;
+        }
+
+        @Override protected void paintComponent(Graphics g0) {
+            Graphics2D g = (Graphics2D) g0.create();
+            try {
+                g.setColor(bg);
+                g.fillRect(0, 0, getWidth(), getHeight());
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                int size = 12, x = (getWidth() - size) / 2, y = (getHeight() - size) / 2;
+                Color ink = NowTaggingCard.mix(fg, bg, selectedRow ? 0.25 : 0.55);
+                if (checked) {
+                    g.setColor(ink);
+                    g.fillRoundRect(x, y, size, size, 3, 3);
+                    g.setColor(bg);
+                    g.setStroke(new BasicStroke(1.8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                    g.drawPolyline(new int[]{x + 3, x + 5, x + 9}, new int[]{y + 6, y + 9, y + 3}, 3);
+                } else {
+                    g.setColor(ink);
+                    g.setStroke(new BasicStroke(1.2f));
+                    g.drawRoundRect(x, y, size - 1, size - 1, 3, 3);
+                }
+            } finally {
+                g.dispose();
+            }
+        }
     }
 
     /**
@@ -2695,10 +2752,28 @@ public class MainFrame extends JFrame {
         target.setSelected(true);
     }
 
+    // Teintes de statut du thème rétro : les mêmes repères (vert = tagué, bleu = identifié…) en version passée, comme
+    // sur un vieux nuancier, pour ne pas jurer avec le brun et le crème.
+    private static final Color RETRO_TAGGED     = new Color(130, 150, 80,  38);
+    private static final Color RETRO_IDENTIFIED = new Color(100, 130, 160, 40);
+    private static final Color RETRO_ERROR      = new Color(205, 85,  55,  55);
+    private static final Color RETRO_PROCESSING = new Color(227, 160, 79,  45);
+    private static final Color RETRO_SKIPPED    = new Color(200, 160, 60,  38);
+
     private Color rowBg(FileEntry.Status s, int row) {
         boolean alt = (row % 2 == 1);
         Color base  = UIManager.getColor(alt ? "Table.alternateRowColor" : "Table.background");
         if (base == null) base = new Color(43, 45, 48);
+        if (ThemeManager.isRetro()) {
+            return switch (s) {
+                case TAGGED     -> blend(base, RETRO_TAGGED);
+                case IDENTIFIED -> blend(base, RETRO_IDENTIFIED);
+                case ERROR      -> blend(base, RETRO_ERROR);
+                case PROCESSING -> blend(base, RETRO_PROCESSING);
+                case SKIPPED    -> blend(base, RETRO_SKIPPED);
+                default         -> base;
+            };
+        }
         return switch (s) {
             case TAGGED     -> blend(base, COL_TAGGED);
             case IDENTIFIED -> blend(base, COL_IDENTIFIED);
@@ -3007,125 +3082,97 @@ public class MainFrame extends JFrame {
         lblFilePath.setText("…" + fullText.substring(fullText.length() - FILE_PATH_LABEL_MAX_CHARS + 1));
     }
 
+    /**
+     * Colonne de droite (refonte « rétro » du 2026-12-05 — « on affiche trop d'information de partout ») : la carte
+     * « En cours » en haut, puis, SEULEMENT quand un fichier est sélectionné, sa pochette, son chemin et ses tags. Sans
+     * sélection, une phrase calme au lieu de onze champs vides, d'un cadre de pochette vide et de deux bandeaux de titre
+     * (« POCHETTE », « MÉTADONNÉES »).
+     */
     private JPanel buildDetailPanel() {
         // ── Pochette (cliquable, centrée en haut) ────────────────────────────
         lblCoverImg = new JLabel("—", SwingConstants.CENTER);
         lblCoverImg.setPreferredSize(new Dimension(140, 140));
         lblCoverImg.setMinimumSize (new Dimension(140, 140));
         lblCoverImg.setMaximumSize (new Dimension(140, 140));
-        lblCoverImg.setBorder(new LineBorder(ACCENT.darker(), 1));
+        lblCoverImg.setBorder(new LineBorder(sep(), 1));
         lblCoverImg.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         lblCoverImg.setToolTipText(I18n.t("Double-clic pour gérer la pochette"));
-        lblCoverImg.putClientProperty("FlatLaf.style", "foreground: #546E7A; font: 11 $defaultFont");
+        lblCoverImg.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground; font: 11 $defaultFont");
         lblCoverImg.addMouseListener(new MouseAdapter() {
             @Override public void mouseClicked(MouseEvent e) {
                 if (e.getClickCount() == 2) openCoverDialog();
             }
         });
 
-        // Titre de section "Pochette"
-        JLabel coverTitle = new JLabel(I18n.t("POCHETTE"));
-        coverTitle.putClientProperty("FlatLaf.style",
-            "foreground: #546E7A; font: bold 10 $defaultFont");
-
         JPanel coverSection = new JPanel();
         coverSection.setLayout(new BoxLayout(coverSection, BoxLayout.Y_AXIS));
-        coverSection.setBorder(new EmptyBorder(14, 14, 8, 14));
-        coverTitle.setAlignmentX(Component.CENTER_ALIGNMENT);
+        coverSection.setBorder(new EmptyBorder(14, 14, 6, 14));
         lblCoverImg.setAlignmentX(Component.CENTER_ALIGNMENT);
-        coverSection.add(coverTitle);
-        coverSection.add(Box.createVerticalStrut(4));
         coverSection.add(lblCoverImg);
 
-        // ── Chemin du fichier ────────────────────────────────────────────────
-        // Message d'accueil plutôt qu'un espace vide qui ressemble à un panneau cassé/pas encore
-        // chargé — retour utilisateur (2026-08-23, "améliore l'ui") : clearDetail() (aucune ligne
-        // sélectionnée) laissait toute la colonne droite visuellement vide sans indice de ce qu'il
-        // fallait faire.
-        lblFilePath = new JLabel(I18n.t("Sélectionnez un fichier pour voir ses détails"));
-        lblFilePath.putClientProperty("FlatLaf.style", "foreground: #546E7A; font: 11 $defaultFont");
-        lblFilePath.setBorder(new EmptyBorder(4, 14, 0, 14));
+        // ── Chemin du fichier (tronqué par le début, complet dans l'infobulle — voir setFilePathLabel()) ──
+        lblFilePath = new JLabel(" ");
+        lblFilePath.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground; font: 11 $defaultFont");
+        lblFilePath.setBorder(new EmptyBorder(2, 14, 8, 14));
 
-        // ── Séparateur accentué ──────────────────────────────────────────────
-        JPanel accentLine = new JPanel();
-        accentLine.setBackground(ACCENT);
-        accentLine.setPreferredSize(new Dimension(0, 2));
-        accentLine.setMaximumSize(new Dimension(Integer.MAX_VALUE, 2));
-
-        // ── Titre section "MÉTADONNÉES" ───────────────────────────────────────
-        // Bandeau pleine largeur, aligné à gauche. Avant ce correctif (2026-09-08) il n'avait ni
-        // alignmentX ni maximumSize : java.awt.Component.getAlignmentX() vaut CENTER_ALIGNMENT par
-        // défaut, donc BoxLayout.Y_AXIS le CENTRAIT et le réduisait à la largeur du texte — un petit
-        // rectangle opaque flottant au milieu, au-dessus des onglets, qu'on lisait comme un artefact
-        // détaché plutôt que comme un titre de section (repéré à l'écran sur capture).
-        JLabel metaTitle = new JLabel(I18n.t("  MÉTADONNÉES"));
-        metaTitle.putClientProperty("FlatLaf.style",
-            "foreground: fade($Label.foreground,55%); font: bold 10 $defaultFont; "
-            + "background: lighten($Panel.background,4%,autoInverse)");
-        metaTitle.setOpaque(true);
-        metaTitle.setBorder(new EmptyBorder(5, 0, 5, 0));
-        metaTitle.setAlignmentX(Component.LEFT_ALIGNMENT);
-        metaTitle.setHorizontalAlignment(SwingConstants.LEFT); // pas seulement le composant : le TEXTE dedans
-        metaTitle.setMaximumSize(new Dimension(Integer.MAX_VALUE, metaTitle.getPreferredSize().height + 10));
-
-        // ── DetailPanel (champs de tags) ─────────────────────────────────────
         detailPanel = new DetailPanel();
         detailPanel.setOnApply(this::applyDetail);
         detailPanel.setOnCoverClick(this::openCoverDialog);
 
-        // ── Assemblage ───────────────────────────────────────────────────────
-        // En-tête (pochette + chemin + séparateur) FIXE, hors de tout scroll — avant ce correctif,
-        // header+onglets étaient empilés dans UN SEUL panneau lui-même mis dans un JScrollPane
-        // extérieur, alors que chaque onglet (buildGeneralTab()/buildClassicalTab()/etc., voir
-        // scroll()) a DÉJÀ son propre JScrollPane interne. Deux défilements imbriqués : sur un
-        // onglet avec beaucoup de champs, descendre dedans faisait aussi sortir la pochette/le
-        // chemin de l'écran (défiler le scroll EXTÉRIEUR), obligeant à remonter séparément pour les
-        // revoir — repéré par l'utilisateur ("scroller en haut ET en bas"). Pattern web usuel :
-        // en-tête "sticky" fixe, seul le contenu de l'onglet actif défile en dessous, indépendamment
-        // — obtenu simplement en supprimant le JScrollPane extérieur et en laissant BorderLayout
-        // donner tout l'espace restant (NORTH pris par l'en-tête, SOUTH par le footer) au
-        // JTabbedPane, dont chaque onglet gère déjà son propre scroll.
-        JPanel header = new JPanel();
-        header.setLayout(new BoxLayout(header, BoxLayout.Y_AXIS));
-        // Axe d'alignement UNIFORME (2026-09-08). BoxLayout.Y_AXIS aligne ses enfants les uns par
-        // rapport aux autres selon leur alignmentX ; par défaut Component.getAlignmentX() vaut
-        // CENTER_ALIGNMENT, donc mélanger un enfant à 0.0 avec des enfants restés à 0.5 place l'axe
-        // ailleurs qu'au bord gauche du panneau — le bandeau "MÉTADONNÉES" se retrouvait décalé vers
-        // la droite, texte compris, malgré une largeur maximale déjà à MAX_VALUE. Tous les enfants
-        // passent donc à LEFT_ALIGNMENT + largeur maximale illimitée : chacun occupe toute la
-        // largeur, et ceux qui doivent PARAÎTRE centrés (pochette, message d'accueil) le restent via
-        // leur propre centrage interne.
-        // Carte « En cours » (2026-12-05) : en tête de colonne, visible seulement pendant une tâche.
-        nowTaggingCard = new NowTaggingCard(this::activeTaskLines);
-        for (JComponent c : new JComponent[]{nowTaggingCard, coverSection, lblFilePath, accentLine, metaTitle}) {
-            c.setAlignmentX(Component.LEFT_ALIGNMENT);
-        }
+        JPanel fileHeader = new JPanel();
+        fileHeader.setLayout(new BoxLayout(fileHeader, BoxLayout.Y_AXIS));
+        for (JComponent c : new JComponent[]{coverSection, lblFilePath}) c.setAlignmentX(Component.LEFT_ALIGNMENT);
         coverSection.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
         lblFilePath.setMaximumSize(new Dimension(Integer.MAX_VALUE, lblFilePath.getPreferredSize().height));
         lblFilePath.setHorizontalAlignment(SwingConstants.CENTER);
-        header.add(nowTaggingCard);
-        header.add(coverSection);
-        header.add(lblFilePath);
-        header.add(Box.createVerticalStrut(6));
-        header.add(accentLine);
-        header.add(metaTitle);
+        fileHeader.add(coverSection);
+        fileHeader.add(lblFilePath);
 
-        // Masquer la vignette permanente (coverSection, juste au-dessus) pendant que l'onglet
-        // Pochette est actif : il affiche déjà la MÊME image, en plus grand — le duplicata
-        // donnait une impression brouillonne/redondante (repéré à l'écran). revalidate()+repaint()
-        // nécessaires : BoxLayout ne re-remesure pas tout seul un composant masqué via setVisible().
+        // Onglet Pochette : la grande pochette de l'onglet remplace la petite du haut (sinon deux fois la même image).
         detailPanel.setOnPochetteTabActive(onPochette -> {
             coverSection.setVisible(!onPochette);
-            header.revalidate();
-            header.repaint();
+            fileHeader.revalidate();
+            fileHeader.repaint();
         });
 
+        JPanel fileView = new JPanel(new BorderLayout());
+        fileView.add(fileHeader,                 BorderLayout.NORTH);
+        fileView.add(detailPanel,                BorderLayout.CENTER);
+        fileView.add(detailPanel.buildFooter(),  BorderLayout.SOUTH);
+
+        // ── Sans sélection : une phrase, rien d'autre ──
+        JLabel emptyTitle = new JLabel(I18n.t("Aucun fichier sélectionné"), SwingConstants.CENTER);
+        emptyTitle.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground; font: bold 13 $defaultFont");
+        JLabel emptyHint = new JLabel(I18n.t("Cliquez sur une ligne pour voir et modifier ses tags"), SwingConstants.CENTER);
+        emptyHint.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground; font: 11 $defaultFont");
+        JPanel emptyText = new JPanel(new GridLayout(2, 1, 0, 4));
+        emptyText.setOpaque(false);
+        emptyText.add(emptyTitle);
+        emptyText.add(emptyHint);
+        JPanel emptyView = new JPanel(new GridBagLayout());
+        emptyView.add(emptyText);
+
+        detailCardLayout = new CardLayout();
+        detailCards = new JPanel(detailCardLayout);
+        detailCards.add(emptyView, "empty");
+        detailCards.add(fileView,  "file");
+        detailCardLayout.show(detailCards, "empty");
+
+        nowTaggingCard = new NowTaggingCard(this::activeTaskLines);
+
         JPanel panel = new JPanel(new BorderLayout());
-        panel.setBorder(new MatteBorder(0, 1, 0, 0, new Color(0x3A3B3E)));
-        panel.add(header,      BorderLayout.NORTH);
-        panel.add(detailPanel, BorderLayout.CENTER);
-        panel.add(detailPanel.buildFooter(), BorderLayout.SOUTH);
+        panel.setBorder(new MatteBorder(0, 1, 0, 0, sep()));
+        panel.add(nowTaggingCard, BorderLayout.NORTH);
+        panel.add(detailCards,    BorderLayout.CENTER);
         return panel;
+    }
+
+    private CardLayout detailCardLayout;
+    private JPanel     detailCards;
+
+    /** Montre les tags (un fichier ou plusieurs sélectionnés) ou la phrase « Aucun fichier sélectionné ». */
+    private void showFileDetail(boolean show) {
+        if (detailCards != null) detailCardLayout.show(detailCards, show ? "file" : "empty");
     }
 
     /**
@@ -3191,6 +3238,7 @@ public class MainFrame extends JFrame {
             TagInfo   ti = e.activeTags();
             setFilePathLabel("  " + (e.currentPath != null ? e.currentPath : e.file.toPath()).toAbsolutePath());
             detailPanel.populate(ti);
+            showFileDetail(true);
             if (e.result != null) detailPanel.highlightChanges(e.current);
             File f = e.currentPath != null ? e.currentPath.toFile() : e.file;
             loadCoverThumb(f);
@@ -3204,12 +3252,15 @@ public class MainFrame extends JFrame {
             for (int i = 0; i < entries.size(); i += step) tags.add(entries.get(i).activeTags());
             lblFilePath.setText(I18n.t("  %d fichiers sélectionnés — les champs vides ne seront pas modifiés", entries.size()));
             detailPanel.populateMulti(tags);
+            showFileDetail(true);
             lblCoverImg.setIcon(null); lblCoverImg.setText(entries.size() + "");
         }
     }
 
     private void clearDetail() {
-        lblFilePath.setText(I18n.t("Sélectionnez un fichier pour voir ses détails"));
+        showFileDetail(false);
+        lblFilePath.setText(" ");
+        lblFilePath.setToolTipText(null);
         detailPanel.clear();
         lblCoverImg.setIcon(null); lblCoverImg.setText("—");
     }
@@ -3722,7 +3773,7 @@ public class MainFrame extends JFrame {
         // Indicateur RAM en bas à droite — utile pour surveiller une session de plusieurs jours
         // sur une grosse bibliothèque (demandé explicitement par l'utilisateur).
         lblMemory = new JLabel();
-        lblMemory.setForeground(new Color(0x90A4AE));
+        lblMemory.setForeground(FILTER_ALERT);
         lblMemory.putClientProperty("FlatLaf.style", "font: 11 $defaultFont");
         updateMemoryLabel();
         new javax.swing.Timer(2000, e -> updateMemoryLabel()).start();
@@ -3743,8 +3794,7 @@ public class MainFrame extends JFrame {
         lblLibrarySize = new JLabel() {
             @Override public String getToolTipText() { return librarySizeTooltip(); }
         };
-        lblLibrarySize.setForeground(new Color(0x90A4AE));
-        lblLibrarySize.putClientProperty("FlatLaf.style", "font: 11 $defaultFont");
+        lblLibrarySize.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground; font: 11 $defaultFont");
         lblLibrarySize.setToolTipText("");   // active le mécanisme d'infobulle de Swing
         lblLibrarySize.setVisible(false);
 
@@ -3805,6 +3855,9 @@ public class MainFrame extends JFrame {
         long usedMo = (rt.totalMemory() - rt.freeMemory()) / (1024 * 1024);
         long maxMo  = rt.maxMemory() / (1024 * 1024);
         lblMemory.setText(I18n.t("RAM : %d / %d Mo", usedMo, maxMo));
+        // Affichée seulement quand elle devient un sujet (plus de 85 % du plafond) : le reste du temps, un chiffre qui
+        // bouge toutes les 2 s en bas à droite n'apprend rien (refonte du 2026-12-05).
+        lblMemory.setVisible(maxMo > 0 && usedMo > maxMo * 0.85);
     }
 
     // ── Journal (résultats par fichier, accumulé pendant/après un run) ──────
@@ -3891,13 +3944,11 @@ public class MainFrame extends JFrame {
         // (journal visible), pour le changement de couleur demandé.
         btnToggleJournal = new JToggleButton(I18n.t("▾ Journal"), true);
         btnToggleJournal.setFocusPainted(false);
-        // Accent maison quand déplié, pas un vert vif à part (2026-09-08) : une fois les pastilles
-        // de statut repassées en neutre, ce bouton restait la SEULE tache saturée de l'écran, et
-        // d'une teinte qui n'existait nulle part ailleurs dans l'appli. $-références FlatLaf plutôt
-        // que des hex en dur — le sélecteur de thèmes (ThemeManager) rend tout hex figé faux sur la
-        // moitié des thèmes.
+        // Discret (2026-12-05) : un simple libellé, plus un bouton plein à l'accent tout en bas de l'écran.
+        btnToggleJournal.putClientProperty("JButton.buttonType", "toolBarButton");
         btnToggleJournal.putClientProperty("FlatLaf.style",
-            "font: bold $defaultFont; arc: 6; selectedBackground: #4DB6AC; selectedForeground: #1E1F22");
+            "font: bold 11 $defaultFont; foreground: $Label.disabledForeground; "
+            + "selectedForeground: $Label.foreground; selectedBackground: $Panel.background");
         btnToggleJournal.setToolTipText(I18n.t("Afficher/masquer le journal"));
         btnToggleJournal.addActionListener(e -> {
             btnToggleJournal.setText(btnToggleJournal.isSelected() ? I18n.t("▾ Journal") : I18n.t("▸ Journal"));
@@ -3906,6 +3957,7 @@ public class MainFrame extends JFrame {
         JPanel headerRight = new JPanel(new FlowLayout(FlowLayout.RIGHT, 6, 2));
         headerRight.add(chkLogErrorsOnly);
         headerRight.add(btnClearLog);
+        journalTools = headerRight;   // visibles seulement journal ouvert (voir applyJournalVisibility())
         JPanel header = new JPanel(new BorderLayout());
         header.setBorder(new EmptyBorder(3, 6, 3, 0));
         header.add(btnToggleJournal, BorderLayout.WEST);
@@ -4109,7 +4161,7 @@ public class MainFrame extends JFrame {
         scanEntries.setOpaque(false);
 
         lblScanSummary = new JLabel();
-        lblScanSummary.setForeground(new Color(0x5599FF));
+        lblScanSummary.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground");
         lblScanSummary.setFont(lblScanSummary.getFont().deriveFont(11f));
         lblScanSummary.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
         lblScanSummary.setToolTipText(I18n.t("Cliquer pour afficher/masquer le détail par dossier"));
@@ -4158,7 +4210,7 @@ public class MainFrame extends JFrame {
         row.setOpaque(false);
 
         JLabel spinner = new JLabel("⠋");
-        spinner.setForeground(new Color(0x5599FF));
+        spinner.setForeground(ThemeManager.ACCENT);
         spinner.setFont(spinner.getFont().deriveFont(12f));
 
         JLabel lbl = new JLabel(I18n.t("%s — scan en cours…", dirName));
@@ -4204,10 +4256,10 @@ public class MainFrame extends JFrame {
         JLabel spinner = (JLabel) row.getComponent(0);
 
         if (error != null) {
-            spinner.setText("✗"); spinner.setForeground(new Color(0xDD4444));
+            spinner.setText("✗"); spinner.setForeground(FILTER_ALERT);
             if (lbl != null) lbl.setText(I18n.t("%s — erreur : %s", dirName, error.getMessage()));
         } else {
-            spinner.setText("✓"); spinner.setForeground(new Color(0x4DB6AC));
+            spinner.setText("✓"); spinner.setForeground(ThemeManager.ACCENT);
             if (lbl != null) lbl.setText(I18n.t("%s — %d fichier(s), %d déjà tagué(s)", dirName, total, tagged));
         }
         scanBanner.revalidate();

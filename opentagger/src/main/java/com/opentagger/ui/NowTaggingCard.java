@@ -90,10 +90,11 @@ public class NowTaggingCard extends JComponent {
 
             int w = getWidth() - 2 * 10, x0 = 10;
             g.setColor(cardBg);
-            g.fill(new RoundRectangle2D.Float(x0, 6, w, getHeight() - 10, 12, 12));
+            int arc = ThemeManager.isRetro() ? 6 : 12;   // rétro : angles à peine adoucis
+            g.fill(new RoundRectangle2D.Float(x0, 6, w, getHeight() - 10, arc, arc));
 
             Font base = getFont() != null ? getFont() : UIManager.getFont("Label.font");
-            Font title = UiFonts.derive(base, Font.BOLD, 10f);
+            Font title = UiFonts.caps(base, 10f);
             Font main = UiFonts.derive(base, Font.PLAIN, 12f);
             Font small = UiFonts.derive(base, Font.PLAIN, 11f);
 

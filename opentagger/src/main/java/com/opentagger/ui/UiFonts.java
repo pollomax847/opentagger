@@ -51,6 +51,42 @@ public final class UiFonts {
         }
     }
 
+    // ── Touche rétro (2026-12-05) : chiffres en police à chasse fixe, intertitres en petites capitales espacées ──
+
+    private static volatile Font monoBase;
+
+    /** Police à chasse fixe pour les nombres et le nom de l'appli — la première disponible d'une courte liste, sinon la
+     *  police « Monospaced » de Java. Cherchée une seule fois. */
+    public static Font mono(int style, float size) {
+        Font base = monoBase;
+        if (base == null) {
+            String family = Font.MONOSPACED;
+            try {
+                java.util.Set<String> have = java.util.Set.of(java.awt.GraphicsEnvironment
+                        .getLocalGraphicsEnvironment().getAvailableFontFamilyNames());
+                for (String f : new String[]{"JetBrains Mono", "IBM Plex Mono", "DejaVu Sans Mono",
+                        "Cascadia Mono", "Consolas", "Menlo", "Liberation Mono"}) {
+                    if (have.contains(f)) { family = f; break; }
+                }
+            } catch (Throwable ignored) { /* environnement sans polices : Monospaced */ }
+            base = monoBase = new Font(family, Font.PLAIN, 12);
+        }
+        return derive(base, style, size);
+    }
+
+    private static final Map<Font, Font> CAPS = new java.util.HashMap<>();
+
+    /** Police des intertitres en capitales : gras, petite taille, lettres légèrement espacées (une étiquette
+     *  d'appareil plutôt qu'un titre). Mise en cache comme {@link #derive}. */
+    public static Font caps(Font base, float size) {
+        Font bold = derive(base, Font.BOLD, size);
+        if (bold == null) return null;
+        synchronized (CAPS) {
+            return CAPS.computeIfAbsent(bold, b -> b.deriveFont(java.util.Map.of(
+                    java.awt.font.TextAttribute.TRACKING, 0.08f)));
+        }
+    }
+
     static int cachedCount() {
         synchronized (CACHE) { return CACHE.size(); }
     }

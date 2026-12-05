@@ -33,21 +33,59 @@ public final class ThemeManager {
 
     private ThemeManager() {}
 
-    /** Accent maison (turquoise) — conservé sur TOUS les thèmes : les composants dessinés à la main
-     *  (chips de statut, en-tête, boutons principaux) l'utilisent en dur dans leur code, un thème
-     *  qui imposerait son propre accent créerait deux accents concurrents à l'écran. */
-    static final Color ACCENT = new Color(0x4DB6AC);
-
     public record Theme(String id, String label, String className) {}
 
-    public static final String DEFAULT_ID = "dark";
+    /** Style « rétro » (2026-12-05, demande de l'utilisateur : « l'UI complète ne me convient pas, on affiche trop
+     *  d'information de partout, trouve un autre style un peu rétro mais pas trop »). */
+    public static final String DEFAULT_ID = "retro";
+
+    /** Passage unique au style rétro : quiconque avait choisi un autre thème AVANT ce changement y bascule une fois
+     *  (c'était la demande) ; un thème choisi ensuite dans Affichage → Thème est respecté. */
+    private static final String STYLE_KEY = "ui.style", STYLE_RETRO = "retro-2026-12";
+
+    /** Accent maison — un seul sur tout l'écran : ThemeManager l'impose à chaque thème (Component.accentColor) et les
+     *  composants dessinés à la main (en-tête, filtres, carte « En cours », boutons principaux) l'utilisent tel quel.
+     *  Ambre / orange brûlé sur les thèmes rétro, turquoise sur les autres. Fixé par {@link #applyStartup()}, avant la
+     *  construction de la moindre fenêtre : un changement de thème à chaud ne repeint ces composants-là qu'au prochain
+     *  lancement (le reste de l'interface suit tout de suite). Lecture seule partout ailleurs. */
+    static volatile Color ACCENT = new Color(0x4DB6AC);
+
+    static Color accentFor(String id) {
+        return switch (id) {
+            case "retro"      -> new Color(0xE3A04F);
+            case "retrolight" -> new Color(0xB85F22);
+            default           -> new Color(0x4DB6AC);
+        };
+    }
+
+    /** L'accent au format « #RRGGBB », pour les styles FlatLaf écrits en texte. */
+    static String accentHex() {
+        return String.format("#%06X", ACCENT.getRGB() & 0xFFFFFF);
+    }
+
+    /** Texte posé SUR l'accent (bouton principal) : blanc sur l'orange brûlé du thème rétro clair, presque noir
+     *  ailleurs (ambre, turquoise — tous deux clairs). */
+    static Color onAccent() {
+        return ACCENT.getRed() * 0.299 + ACCENT.getGreen() * 0.587 + ACCENT.getBlue() * 0.114 < 130
+                ? Color.WHITE : new Color(0x1E1F22);
+    }
+
+    /** Thème rétro en cours (sombre ou clair) : angles moins arrondis, aucun gris froid imposé par-dessus. */
+    static boolean isRetro() {
+        return javax.swing.UIManager.getLookAndFeel() instanceof RetroDarkLaf
+                || javax.swing.UIManager.getLookAndFeel() instanceof RetroLightLaf;
+    }
 
     /** Liste volontairement curatée (~20 sur les 48 disponibles dans le pack) — un menu de 48
      *  entrées reproduirait exactement le problème de surcharge qu'on vient de corriger ailleurs.
      *  Noms de classes vérifiés un par un dans flatlaf-intellij-themes-3.4.jar. */
     public static final List<Theme> THEMES = List.of(
+        // ── Rétro (thèmes maison, voir RetroDarkLaf.properties / RetroLightLaf.properties) ──
+        new Theme("retro",      "Rétro (défaut)",   "com.opentagger.ui.RetroDarkLaf"),
+        new Theme("retrolight", "Rétro clair",      "com.opentagger.ui.RetroLightLaf"),
+
         // ── Thèmes de base FlatLaf (aucune dépendance au pack) ──────────────────
-        new Theme("dark",      "Sombre (défaut)",   "com.formdev.flatlaf.FlatDarkLaf"),
+        new Theme("dark",      "Sombre",            "com.formdev.flatlaf.FlatDarkLaf"),
         new Theme("light",     "Clair",             "com.formdev.flatlaf.FlatLightLaf"),
         new Theme("darcula",   "Darcula",           "com.formdev.flatlaf.FlatDarculaLaf"),
         new Theme("intellij",  "IntelliJ (clair)",  "com.formdev.flatlaf.FlatIntelliJLaf"),
@@ -86,6 +124,12 @@ public final class ThemeManager {
     /** Installe le thème enregistré — appelé UNE fois avant la construction de la moindre fenêtre
      *  (voir MainFrame.launch()), donc sans rafraîchissement à chaud à ce stade. */
     public static void applyStartup() {
+        Config c = Config.get();
+        if (!STYLE_RETRO.equals(c.str(STYLE_KEY, ""))) {
+            c.set(STYLE_KEY, STYLE_RETRO);
+            c.set("ui.theme", DEFAULT_ID);
+        }
+        ACCENT = accentFor(currentId());
         install(currentId());
     }
 
@@ -125,6 +169,7 @@ public final class ThemeManager {
      */
     static void applyAppTweaks() {
         boolean dark = FlatLaf.isLafDark();
+        boolean retro = isRetro();
 
         // Repartir des couleurs PROPRES du thème : les corrections de lisibilité du thème précédent (voir
         // ensureReadable) vivent dans les défauts utilisateur et survivraient au changement de thème.
@@ -145,10 +190,11 @@ public final class ThemeManager {
 
         // Angles arrondis uniformes — FlatLaf par défaut est presque à angle droit (arc=4), ce qui
         // lit "utilitaire des années 2010" à côté d'un Cover Flow et de chips déjà bien travaillés.
-        UIManager.put("Component.arc",   10);
-        UIManager.put("Button.arc",      10);
-        UIManager.put("ProgressBar.arc", 999); // pilule complète, pas juste arrondie
-        UIManager.put("CheckBox.arc",    4);
+        // Rétro : angles à peine adoucis (façade d'appareil, pas bulles d'appli mobile).
+        UIManager.put("Component.arc",   retro ? 4 : 10);
+        UIManager.put("Button.arc",      retro ? 4 : 10);
+        UIManager.put("ProgressBar.arc", retro ? 2 : 999); // pilule complète, pas juste arrondie
+        UIManager.put("CheckBox.arc",    retro ? 2 : 4);
 
         // Ascenseurs fins et arrondis façon navigateur moderne — ceux par défaut sont larges et
         // carrés, très visibles sur le grand tableau principal (des dizaines de milliers de lignes
@@ -161,8 +207,9 @@ public final class ThemeManager {
 
         // Séparateurs d'onglets nets (Préférences a 9 onglets à plat) — sans ça l'onglet actif ne se
         // distingue que par une fine ligne de soulignement, ambigu au-delà de 4-5 onglets.
-        UIManager.put("TabbedPane.showTabSeparators",       true);
-        UIManager.put("TabbedPane.tabSeparatorsFullHeight", true);
+        // Rétro : simple soulignement de l'onglet actif, sans cloisons — moins de traits à l'écran.
+        UIManager.put("TabbedPane.showTabSeparators",       !retro);
+        UIManager.put("TabbedPane.tabSeparatorsFullHeight", !retro);
 
         // Un peu plus d'air dans les boutons — le texte touchait presque les bords par défaut.
         UIManager.put("Button.margin", new Insets(4, 12, 4, 12));
@@ -183,7 +230,11 @@ public final class ThemeManager {
             "Button.background", "Button.borderColor", "Button.hoverBackground", "Button.pressedBackground",
             "ToggleButton.background", "ToggleButton.borderColor", "ToggleButton.hoverBackground",
             "ToggleButton.pressedBackground" };
-        if (dark) {
+        if (retro) {
+            // Le thème rétro fournit déjà ses propres fonds de boutons (bruns chauds) : les gris froids ci-dessous y
+            // feraient des taches.
+            for (String k : darkOnly) UIManager.put(k, null);
+        } else if (dark) {
             UIManager.put("Button.background",              new Color(0x3A3A3E));
             UIManager.put("Button.borderColor",             new Color(0x4A4A4E));
             UIManager.put("Button.hoverBackground",         new Color(0x45454A));
@@ -289,7 +340,7 @@ public final class ThemeManager {
             menu.add(item);
             // Séparateur après les 4 thèmes de base, puis avant les thèmes clairs — repères visuels
             // dans une liste de ~25 entrées qui serait sinon un mur indifférencié.
-            if (t.id().equals("intellij") || t.id().equals("nightowl")) menu.addSeparator();
+            if (t.id().equals("retrolight") || t.id().equals("intellij") || t.id().equals("nightowl")) menu.addSeparator();
         }
         return menu;
     }

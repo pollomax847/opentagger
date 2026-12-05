@@ -193,13 +193,13 @@ public class DetailPanel extends JPanel {
     public DetailPanel() {
         super(new BorderLayout());
         JTabbedPane tabs = new JTabbedPane(JTabbedPane.TOP, JTabbedPane.SCROLL_TAB_LAYOUT);
+        // Quatre onglets au lieu de sept (2026-12-05, « on affiche trop d'information de partout ») : les quatre onglets
+        // rarement ouverts (Classique, Contributeurs, Audio / Mood, URLs & IDs) sont réunis dans « Détails », une seule
+        // fiche avec un intertitre par partie. Aucun champ retiré.
         tabs.addTab(I18n.t("Général"),       buildGeneralTab());
         tabs.addTab(I18n.t("Pochette"),      buildPochetteTab());
-        tabs.addTab(I18n.t("Classique"),     buildClassicalTab());
-        tabs.addTab(I18n.t("Contributeurs"), buildContribTab());
-        tabs.addTab(I18n.t("Audio / Mood"),  buildAudioTab());
         tabs.addTab(I18n.t("Paroles"),       buildLyricsTab());
-        tabs.addTab(I18n.t("URLs & IDs"),    buildIdsTab());
+        tabs.addTab(I18n.t("Détails"),       buildDetailsTab());
         tabs.addChangeListener(e -> {
             if (onPochetteTabActive != null)
                 onPochetteTabActive.accept(tabs.getSelectedIndex() == POCHETTE_TAB_INDEX);
@@ -211,7 +211,7 @@ public class DetailPanel extends JPanel {
             tfMood, tfMoodAggressive, tfMoodAcoustic, tfMoodElectronic,
             tfMoodHappy, tfMoodSad, tfMoodRelaxed, tfMoodDance, tfMoodParty}) {
             tf.setEditable(false);
-            tf.putClientProperty("FlatLaf.style", "foreground: #8899bb");
+            tf.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground");
         }
         // Champs MB IDs en lecture seule — tfWorkMbid ajouté ici : il était éditable par erreur
         // (seul MBID du panneau à ne pas être dans cette liste) alors que collect() ne l'a jamais
@@ -221,7 +221,7 @@ public class DetailPanel extends JPanel {
             tfRecordingMbid, tfReleaseMbid, tfReleaseGroupMbid,
             tfArtistMbid, tfAlbumArtistMbid, tfAcoustidId, tfWorkMbid, tfTaggedDate}) {
             tf.setEditable(false);
-            tf.putClientProperty("FlatLaf.style", "foreground: #8899bb");
+            tf.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground");
         }
     }
 
@@ -716,15 +716,49 @@ public class DetailPanel extends JPanel {
         fields.put(I18n.t("Album :"),          tfAlbum);
         fields.put(I18n.t("Année :"),          tfYear);
         fields.put(I18n.t("Genre :"),          tfGenre);
-        fields.put(I18n.t("Piste :"),          tfTrack);
-        fields.put(I18n.t("Total pistes :"),   tfTrackTotal);
-        fields.put(I18n.t("Disque :"),         tfDiscNo);
-        fields.put(I18n.t("Total disques :"),  tfDiscTotal);
+        // « 3 / 12 » sur une ligne plutôt que Piste + Total pistes sur deux (idem pour les disques).
+        fields.put(I18n.t("Piste :"),          pair(tfTrack, tfTrackTotal));
+        fields.put(I18n.t("Disque :"),         pair(tfDiscNo, tfDiscTotal));
         fields.put(I18n.t("Commentaire :"),    tfComment);
         return scroll(formPanel(fields));
     }
 
-    private JScrollPane buildClassicalTab() {
+    /** Deux champs côte à côte séparés par « / » (numéro / total). */
+    private static JPanel pair(JTextField a, JTextField b) {
+        JPanel p = new JPanel(new GridBagLayout());
+        p.setOpaque(false);
+        GridBagConstraints c = new GridBagConstraints();
+        c.fill = GridBagConstraints.HORIZONTAL;
+        c.weightx = 1;
+        p.add(a, c);
+        c.weightx = 0;
+        c.fill = GridBagConstraints.NONE;
+        JLabel slash = new JLabel("/");
+        slash.setBorder(new EmptyBorder(0, 8, 0, 8));
+        p.add(slash, c);
+        c.weightx = 1;
+        c.fill = GridBagConstraints.HORIZONTAL;
+        p.add(b, c);
+        a.setColumns(4);
+        b.setColumns(4);
+        return p;
+    }
+
+    /** Onglet « Détails » : parution et identifiants, contributeurs, audio, classique — une fiche, un intertitre par
+     *  partie (anciennement quatre onglets). */
+    private JScrollPane buildDetailsTab() {
+        List<Map.Entry<String, JComponent>> rows = new java.util.ArrayList<>();
+        rows.addAll(idsFields().entrySet());
+        rows.add(Map.entry(I18n.t("─── Contributeurs ───"), sep()));
+        rows.addAll(contribFields().entrySet());
+        rows.add(Map.entry(I18n.t("─── Audio ───"), sep()));
+        rows.addAll(audioFields().entrySet());
+        rows.add(Map.entry(I18n.t("─── Classique ───"), sep()));
+        rows.addAll(classicalFields().entrySet());
+        return scroll(formPanel(rows));
+    }
+
+    private Map<String, JComponent> classicalFields() {
         Map<String, JComponent> fields = new LinkedHashMap<>();
         lblClassicalSummary.putClientProperty("FlatLaf.style", "font: bold 12 $defaultFont");
         fields.put(I18n.t("Aperçu :"),             lblClassicalSummary);
@@ -748,10 +782,10 @@ public class DetailPanel extends JPanel {
         fields.put(I18n.t("Section (opéra) :"),   tfSection);
         fields.put(I18n.t("Œuvre globale :"),     tfOverallWork);
         fields.put(I18n.t("Grouping (iTunes) :"), tfGrouping);
-        return scroll(formPanel(fields));
+        return fields;
     }
 
-    private JScrollPane buildContribTab() {
+    private Map<String, JComponent> contribFields() {
         Map<String, JComponent> fields = new LinkedHashMap<>();
         fields.put(I18n.t("Parolier :"),           tfLyricist);
         fields.put(I18n.t("Producteur :"),         tfProducer);
@@ -768,10 +802,10 @@ public class DetailPanel extends JPanel {
         fields.put(I18n.t("Tri artiste album :"),  tfAlbumArtistSort);
         fields.put(I18n.t("Tri chef :"),           tfConductorSort);
         fields.put(I18n.t("Tri orchestre :"),      tfOrchestraSort);
-        return scroll(formPanel(fields));
+        return fields;
     }
 
-    private JScrollPane buildAudioTab() {
+    private Map<String, JComponent> audioFields() {
         Map<String, JComponent> fields = new LinkedHashMap<>();
         fields.put(I18n.t("BPM :"),               tfBpm);
         fields.put(I18n.t("Tonalité :"),           tfKey);
@@ -797,7 +831,7 @@ public class DetailPanel extends JPanel {
         fields.put(I18n.t("Relaxant :"),           tfMoodRelaxed);
         fields.put(I18n.t("Dansant :"),            tfMoodDance);
         fields.put(I18n.t("Festif :"),             tfMoodParty);
-        return scroll(formPanel(fields));
+        return fields;
     }
 
     // ── Pochette ─────────────────────────────────────────────────────────────
@@ -823,8 +857,8 @@ public class DetailPanel extends JPanel {
     }
 
     private JPanel buildPochetteTab() {
-        lblCoverTab.putClientProperty("FlatLaf.style", "foreground: #546E7A");
-        lblCoverInfo.putClientProperty("FlatLaf.style", "foreground: #546E7A; font: 10 $defaultFont");
+        lblCoverTab.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground");
+        lblCoverInfo.putClientProperty("FlatLaf.style", "foreground: $Label.disabledForeground; font: 10 $defaultFont");
         lblCoverTab.setCursor(java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
         lblCoverTab.setToolTipText(I18n.t("Double-clic pour gérer la pochette"));
         lblCoverTab.addMouseListener(new java.awt.event.MouseAdapter() {
@@ -886,9 +920,9 @@ public class DetailPanel extends JPanel {
         return p;
     }
 
-    private JScrollPane buildIdsTab() {
+    private Map<String, JComponent> idsFields() {
         Map<String, JComponent> fields = new LinkedHashMap<>();
-        fields.put(I18n.t("─── Métadonnées release ───"), sep());
+        fields.put(I18n.t("─── Parution ───"), sep());
         fields.put(I18n.t("Label discographique :"),   tfLabel);
         fields.put(I18n.t("N° de catalogue :"),         tfCatalogNo);
         fields.put(I18n.t("Code-barres :"),             tfBarcode);
@@ -927,7 +961,7 @@ public class DetailPanel extends JPanel {
         fields.put(I18n.t("Roon Track Tag :"),         tfRoonTrackTag);
         fields.put(I18n.t("─── OpenTagger ───"),       sep());
         fields.put(I18n.t("Tagué par OpenTagger le :"), tfTaggedDate);
-        return scroll(formPanel(fields));
+        return fields;
     }
 
     // ── Footer avec bouton Appliquer ─────────────────────────────────────────
@@ -948,10 +982,16 @@ public class DetailPanel extends JPanel {
         return tf;
     }
 
+    /** Marqueur d'intertitre pour {@link #formPanel} (le libellé de la ligne devient l'intertitre). Marqué par une
+     *  propriété et non plus reconnu à son type JLabel : l'aperçu classique, un vrai JLabel, était pris pour un
+     *  intertitre et n'apparaissait jamais. */
     private JLabel sep() {
         JLabel l = new JLabel(" ");
+        l.putClientProperty(SEP_KEY, Boolean.TRUE);
         return l;
     }
+
+    private static final String SEP_KEY = "opentagger.sectionSeparator";
 
     /** taArtistBio dans son propre JScrollPane borné — formPanel() ne fait qu'un fill=HORIZONTAL
      *  sur ses composants (voir sa boucle), une JTextArea nue y prendrait sa hauteur préférée sans
@@ -973,27 +1013,29 @@ public class DetailPanel extends JPanel {
     }
 
     private JPanel formPanel(Map<String, JComponent> fields) {
+        return formPanel(new java.util.ArrayList<>(fields.entrySet()));
+    }
+
+    private JPanel formPanel(List<Map.Entry<String, JComponent>> fields) {
         JPanel p = new JPanel(new GridBagLayout());
         p.setBorder(new EmptyBorder(8, 14, 8, 14));
         int row = 0;
-        for (Map.Entry<String, JComponent> e : fields.entrySet()) {
+        for (Map.Entry<String, JComponent> e : fields) {
             String    label = e.getKey();
             JComponent comp = e.getValue();
-            boolean   isSep = comp instanceof JLabel;
+            boolean   isSep = Boolean.TRUE.equals(comp.getClientProperty(SEP_KEY));
 
             GridBagConstraints lc = new GridBagConstraints();
             lc.gridx = 0; lc.gridy = row;
             lc.anchor = GridBagConstraints.WEST;
-            lc.insets = new Insets(isSep ? 6 : 2, 4, isSep ? 2 : 2, 8);
+            lc.insets = new Insets(isSep ? (row == 0 ? 2 : 14) : 2, 4, isSep ? 4 : 2, 8);
 
             if (isSep) {
                 // Séparateur visuel — s'étend sur 2 colonnes
                 lc.gridwidth = 2;
                 lc.fill = GridBagConstraints.HORIZONTAL;
                 lc.weightx = 1.0;
-                JLabel sep = new JLabel(label.trim().isEmpty() ? " " : label);
-                sep.putClientProperty("FlatLaf.style", "foreground: #666688; font: bold 11 $defaultFont");
-                p.add(sep, lc);
+                p.add(new SectionHeading(label.replace("─", "").trim()), lc);
             } else if (comp instanceof JCheckBox) {
                 lc.gridwidth = 2;
                 p.add(comp, lc);
