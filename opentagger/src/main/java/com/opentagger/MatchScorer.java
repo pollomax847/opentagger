@@ -285,7 +285,10 @@ public final class MatchScorer {
         List<double[]> parts = new ArrayList<>(10);
         if (!f.title().isBlank()) parts.add(new double[]{ titleRank(f.title(), title), W_TITLE });
         if (!f.artist().isBlank()) parts.add(new double[]{ artistScore(f.artist(), artist), W_ARTIST });
-        if (f.durationSec() > 0 && lengthSec > 0) parts.add(new double[]{ lengthScore(f.durationSec(), lengthSec), W_LENGTH });
+        // Durée inconnue du candidat : « rien ne la confirme », pas « parfait ». L'omettre (comme Picard) laissait gagner une
+        // version sans durée contre celle qui colle au fichier — vu en direct (2026-12-05) : « Demons (a cappella) », sans
+        // durée, choisi contre « Demons » 248 s pour un fichier de 250 s.
+        if (f.durationSec() > 0) parts.add(new double[]{ lengthSec > 0 ? lengthScore(f.durationSec(), lengthSec) : UNKNOWN_LENGTH, W_LENGTH });
         if (r != null) {
             if (albumHint != null && !albumHint.isBlank()) parts.add(new double[]{ albumScore(albumHint, r.title()), W_ALBUM });
             if (f.trackNo() > 0) parts.add(new double[]{ trackNoScore(f.trackNo(), f.discNo(), r), W_TRACK_NO });
@@ -294,8 +297,13 @@ public final class MatchScorer {
             parts.add(new double[]{ statusScore(r.status()), W_STATUS });
             parts.add(new double[]{ preferenceScore(r, p), W_PREFS });
         }
-        return TrackMatcher.linearCombination(parts);
+        double fit = TrackMatcher.linearCombination(parts);
+        // Autre version (a cappella, karaoké, live, instrumental…) que celle que le fichier annonce : même règle qu'identity().
+        return f.title().isBlank() ? fit : fit * versionAgreement(f.title(), title);
     }
+
+    /** Note de durée d'un candidat qui n'en a pas. */
+    static final double UNKNOWN_LENGTH = 0.5;
 
     // ── Lecture des réponses ──────────────────────────────────────────────────────────────────────────
 

@@ -339,7 +339,8 @@ public class AcoustIdClient {
     private record MbidCandidate(String mbid, double acoustidScore, int sources) {}
 
     /** Un enregistrement désigné par l'empreinte, avec ce qu'AcoustID en dit et sa note de classement. */
-    record Ranked(String mbid, String title, String artist, double acoustidScore, int sources, double fit, double rank) {}
+    record Ranked(String mbid, String title, String artist, double acoustidScore, int sources, double fit, double rank,
+                  int lengthSec) {}
 
     // Poids du classement : confiance de l'empreinte × (base + ressemblance avec le fichier + nombre de soumissions).
     static final double RANK_BASE = 0.35, RANK_FIT = 0.50, RANK_SUPPORT = 0.15;
@@ -386,8 +387,8 @@ public class AcoustIdClient {
                 }
                 int sources = rec.path("sources").asInt(0);
                 double[] cur = agg.get(mbid);
-                if (cur == null) agg.put(mbid, new double[]{ score, sources, fit });
-                else { cur[0] = Math.max(cur[0], score); cur[1] = Math.max(cur[1], sources); cur[2] = Math.max(cur[2], fit); }
+                if (cur == null) agg.put(mbid, new double[]{ score, sources, fit, len });
+                else { cur[0] = Math.max(cur[0], score); cur[1] = Math.max(cur[1], sources); cur[2] = Math.max(cur[2], fit); cur[3] = Math.max(cur[3], len); }
                 if (!title.isBlank()) text.putIfAbsent(mbid, new String[]{ title, artist.toString() });
             }
         }
@@ -399,7 +400,7 @@ public class AcoustIdClient {
             double support = maxSources <= 1 ? 1 : Math.log1p(v[1]) / Math.log1p(maxSources);
             double rank = v[0] * (RANK_BASE + RANK_FIT * v[2] + RANK_SUPPORT * support);
             String[] t = text.getOrDefault(e.getKey(), new String[]{ "", "" });
-            out.add(new Ranked(e.getKey(), t[0], t[1], v[0], (int) v[1], v[2], rank));
+            out.add(new Ranked(e.getKey(), t[0], t[1], v[0], (int) v[1], v[2], rank, (int) v[3]));
         }
         out.sort((a, b) -> {
             int c = Double.compare(b.rank(), a.rank());
@@ -417,6 +418,25 @@ public class AcoustIdClient {
             for (Ranked o : out.subList(1, out.size()))
                 if (outnumbers(o, top) && (consensus == null || o.sources() > consensus.sources())) consensus = o;
             if (consensus != null) { out.remove(consensus); out.add(0, consensus); }
+        }
+        // Entre versions d'un même morceau, la durée départage (règle de MediaMonkey, déjà celle de l'appli après coup) :
+        // une version dont la durée colle au fichier passe devant une version sans durée ou à côté, même plus soumise —
+        // vu en direct (2026-12-05) : « Demons (a cappella) », sans durée, 49 soumissions, choisi contre « Demons » 248 s
+        // (4 soumissions) pour un fichier de 250 s.
+        if (out.size() > 1 && facts != null && facts.durationSec() > 0) {
+            Ranked top = out.get(0);
+            if (top.lengthSec() <= 0 || MatchScorer.lengthScore(facts.durationSec(), top.lengthSec()) < 0.5) {
+                for (Ranked o : out.subList(1, out.size())) {
+                    if (o.lengthSec() > 0 && MatchScorer.lengthScore(facts.durationSec(), o.lengthSec()) >= 0.8
+                            && o.acoustidScore() >= top.acoustidScore() - 0.05
+                            && !o.title().isBlank() && !top.title().isBlank()
+                            && MatchScorer.titleScore(top.title(), o.title()) >= SAME_SONG) {
+                        out.remove(o);
+                        out.add(0, o);
+                        break;
+                    }
+                }
+            }
         }
         return out;
     }

@@ -148,6 +148,28 @@ public class AlbumVoteTest {
         assertNull(AcoustIdClient.ambiguityOf(r));
     }
 
+    @Test public void theVersionWhoseDurationFitsBeatsAMoreSubmittedOneWithoutDuration() throws Exception {
+        // Vu en direct (2026-12-05) : « Demons (a cappella) » sans durée, 49 soumissions, contre « Demons » 248 s, 4 soumissions.
+        String acapella = "{\"id\":\"acap\",\"title\":\"Demons (a cappella)\",\"sources\":49,"
+                + "\"artists\":[{\"name\":\"Fatboy Slim\",\"joinphrase\":\" feat. \"},{\"name\":\"Macy Gray\"}]}";
+        String json = "{\"status\":\"ok\",\"results\":[{\"id\":\"a\",\"score\":0.998,\"recordings\":["
+                + rec("orig", "Demons", "Fatboy Slim", 248, 4, "Demons", 1, 4) + "," + acapella + "]}]}";
+        MatchScorer.FileFacts f = new MatchScorer.FileFacts("Jared Moreno & Moombah Kids - Demons", "Fatboy Slim", "Demons - Single", 250, 1, 0, 0, 0);
+        List<AcoustIdClient.Ranked> r = AcoustIdClient.rank(new ObjectMapper().readTree(json), f, f.album(), NO_PREFS);
+        assertEquals("orig", r.get(0).mbid());
+        assertNull(AcoustIdClient.ambiguityOf(r));
+    }
+
+    @Test public void withoutAFileDurationTheMoreSubmittedVersionStillLeads() throws Exception {
+        // Rien pour départager par la durée : la règle ne s'applique pas.
+        String json = "{\"status\":\"ok\",\"results\":[{\"id\":\"a\",\"score\":0.998,\"recordings\":["
+                + rec("orig", "Demons", "Fatboy Slim", 248, 1, "Demons", 1, 4) + ","
+                + rec("ext", "Demons (extended mix)", "Fatboy Slim", 400, 40, "Demons", 2, 4) + "]}]}";
+        List<AcoustIdClient.Ranked> r = AcoustIdClient.rank(new ObjectMapper().readTree(json),
+                new MatchScorer.FileFacts("", "", "", 0, 0, 0, 0, 0), "", NO_PREFS);
+        assertEquals("ext", r.get(0).mbid());
+    }
+
     @Test public void acoustIdHitsListEveryReleaseOfEveryStrongRecording() throws Exception {
         String json = "{\"status\":\"ok\",\"results\":[{\"id\":\"a\",\"score\":0.9,\"recordings\":["
                 + rec("r1", "Un", "Groupe", 200, 2, "Le disque", 1, 6) + "]},{\"id\":\"b\",\"score\":0.4,\"recordings\":["
