@@ -310,6 +310,32 @@ public class TagWriter {
         finally { SaveJournal.afterWrite(fichier); }
     }
 
+    /**
+     * Ne réécrit que la casse du titre, de l'artiste, de l'album et de l'artiste de l'album (un champ {@code null} n'est pas
+     * touché) — réparation de l'ancienne capitalisation automatique, voir {@link CaseRepair}. Tout le reste du fichier est
+     * gardé tel quel. Formats écrits par ffmpeg (Opus, WAV, WV, APE) refusés : leur réécriture est complète, trop lourde
+     * pour une simple casse. Pas de copie d'annulation ici (des dizaines de milliers de fichiers, pochettes comprises,
+     * pour quelques majuscules) : l'appelant note chaque valeur avant/après, ce qui suffit à revenir en arrière.
+     */
+    public void writeCaseOnly(File fichier, CaseRepair.Fields f) throws Exception {
+        if (FfmpegTagIO.handles(fichier)) throw new Exception("format réécrit en entier par ffmpeg — laissé tel quel");
+        {
+            long savedTimestamp = Config.get().preserveTimestamps() ? fichier.lastModified() : 0;
+            Config.silenceJaudiotaggerLogging();
+            AudioFile audio = AudioFileIO.read(fichier);
+            Tag tag = audio.getTag();
+            if (tag == null) throw new Exception("aucune étiquette");
+            if (f.title() != null)       tag.setField(FieldKey.TITLE, f.title());
+            if (f.artist() != null)      tag.setField(FieldKey.ARTIST, f.artist());
+            if (f.album() != null)       tag.setField(FieldKey.ALBUM, f.album());
+            if (f.albumArtist() != null) tag.setField(FieldKey.ALBUM_ARTIST, f.albumArtist());
+            if (audio instanceof org.jaudiotagger.audio.mp3.MP3File mp3 && mp3.hasID3v1Tag() && mp3.getID3v2Tag() != null)
+                mp3.setID3v1Tag(new org.jaudiotagger.tag.id3.ID3v11Tag(mp3.getID3v2Tag()));
+            audio.commit();
+            if (savedTimestamp > 0) fichier.setLastModified(savedTimestamp);
+        }
+    }
+
     static final Set<String> SOUND_ID3 = Set.of("TBPM", "TKEY", "TSSE", "TENC", "TLEN", "TFLT", "POPM", "PCNT", "COMM",
             "APIC", "RVA2", "RVAD", "EQU2", "GEOB", "PRIV",
             "TBP", "TKE", "TSS", "TEN", "TLE", "TFT", "POP", "CNT", "COM", "PIC", "RVA", "EQU", "GEO");   // ID3v2.2

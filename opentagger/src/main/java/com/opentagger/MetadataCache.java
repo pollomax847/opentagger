@@ -833,6 +833,34 @@ public class MetadataCache implements AutoCloseable {
         } catch (Exception e) { LOG.fine("loadSkippedVerdict: " + e.getMessage()); return null; }
     }
 
+    /** Remplace le JSON d'une identification en attente SEULEMENT s'il n'a pas changé depuis sa lecture (ni enregistrée ni
+     *  refaite entre-temps) — voir CaseRepairWorker. Vrai si la ligne a été mise à jour. */
+    public synchronized boolean updatePendingJsonIfUnchanged(String path, String oldJson, String newJson) {
+        if (conn == null || path == null) return false;
+        boolean[] done = { false };
+        writeWithRetry("updatePendingJsonIfUnchanged", path, () -> {
+            try (PreparedStatement ps = conn.prepareStatement("UPDATE pending_identified SET json=? WHERE path=? AND json=?")) {
+                ps.setString(1, newJson);
+                ps.setString(2, path);
+                ps.setString(3, oldJson);
+                done[0] = ps.executeUpdate() == 1;
+            }
+        });
+        return done[0];
+    }
+
+    /** Le JSON brut de l'identification en attente de ce fichier, ou {@code null}. */
+    public synchronized String pendingJson(String path) {
+        if (conn == null || path == null) return null;
+        try (PreparedStatement ps = conn.prepareStatement("SELECT json FROM pending_identified WHERE path=?")) {
+            ps.setString(1, path);
+            try (ResultSet rs = ps.executeQuery()) { return rs.next() ? rs.getString(1) : null; }
+        } catch (Exception e) { LOG.fine("pendingJson: " + e.getMessage()); return null; }
+    }
+
+    /** Chemin de la base, pour une lecture en masse sur une connexion à part (WAL : n'attend pas les écritures). */
+    public static String dbPath() { return DB_PATH; }
+
     /** Oublie l'identification en attente de ce fichier (appelé quand il vient d'être enregistré). */
     public synchronized void deletePendingIdentified(String path) {
         if (conn == null || path == null) return;

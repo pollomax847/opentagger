@@ -486,6 +486,7 @@ public class MainFrame extends JFrame {
         autoInstallFpcalcIfMissing();
         autoInstallSongRecIfMissing();
         startSaveBacklogMeter();
+        startCaseRepair();
         // Vue (liste/arborescence/Cover Flow) choisie à la dernière session — après
         // buildMainSplit() (table/coverFlowPanel doivent exister) ; ViewMode.FLAT (déjà la valeur
         // par défaut du champ) si jamais enregistré.
@@ -1041,6 +1042,59 @@ public class MainFrame extends JFrame {
         }, "fpcalc-auto-install");
         t.setDaemon(true);
         t.start();
+    }
+
+    // ── Réparation de la casse (ancienne capitalisation automatique, 2026-12-05) ──────────────────────────────────────
+    private volatile CaseRepairWorker caseRepair;
+    private final java.util.Map<String, com.opentagger.CaseRepair.Fields> caseFixesPending = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Map<String, com.opentagger.CaseRepair.Fields> caseFixesFiles = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Une seule fois (jusqu'à {@code reparation_casse/termine.txt}), deux minutes après l'ouverture, en arrière-plan. */
+    private void startCaseRepair() {
+        if (CaseRepairWorker.finished() || !Config.get().bool("case_repair.enabled", true)) return;
+        javax.swing.Timer start = new javax.swing.Timer(120_000, e -> {
+            caseRepair = new CaseRepairWorker((fixes, pending) -> (pending ? caseFixesPending : caseFixesFiles).putAll(fixes));
+            Thread t = new Thread(caseRepair, "case-repair");
+            t.setDaemon(true);
+            t.setPriority(Thread.MIN_PRIORITY);
+            t.start();
+        });
+        start.setRepeats(false);
+        start.start();
+        // Les fichiers déjà affichés reçoivent la casse corrigée par paquets (un seul parcours de la liste toutes les 20 s).
+        new javax.swing.Timer(20_000, e -> applyCaseFixes()).start();
+    }
+
+    private void applyCaseFixes() {
+        if (caseFixesPending.isEmpty() && caseFixesFiles.isEmpty()) return;
+        java.util.Map<String, com.opentagger.CaseRepair.Fields> pend = drain(caseFixesPending), files = drain(caseFixesFiles);
+        for (FileEntry e : tableModel.allEntries()) {
+            String p = (e.currentPath != null ? e.currentPath.toFile() : e.file).getAbsolutePath();
+            com.opentagger.CaseRepair.Fields fp = pend.get(p), ff = files.get(p);
+            if (fp == null && ff == null) continue;
+            if (fp != null) applyCase(e.result, fp);
+            if (ff != null) { applyCase(e.current, ff); applyCase(e.result, ff); }
+            tableModel.update(e);
+        }
+    }
+
+    private static java.util.Map<String, com.opentagger.CaseRepair.Fields> drain(
+            java.util.Map<String, com.opentagger.CaseRepair.Fields> m) {
+        java.util.Map<String, com.opentagger.CaseRepair.Fields> out = new java.util.HashMap<>();
+        for (String k : new ArrayList<>(m.keySet())) {
+            com.opentagger.CaseRepair.Fields v = m.remove(k);
+            if (v != null) out.put(k, v);
+        }
+        return out;
+    }
+
+    /** Seulement si la valeur ne diffère que par la casse : une saisie faite entre-temps n'est jamais écrasée. */
+    private static void applyCase(com.opentagger.model.TagInfo t, com.opentagger.CaseRepair.Fields f) {
+        if (t == null) return;
+        if (f.title() != null && f.title().equalsIgnoreCase(t.title)) t.title = f.title();
+        if (f.artist() != null && f.artist().equalsIgnoreCase(t.artist)) t.artist = f.artist();
+        if (f.album() != null && f.album().equalsIgnoreCase(t.album)) t.album = f.album();
+        if (f.albumArtist() != null && f.albumArtist().equalsIgnoreCase(t.albumArtist)) t.albumArtist = f.albumArtist();
     }
 
     /** SongRec n'a pas de version Windows officielle : on installe une fois, en arrière-plan, la compilation
@@ -3752,6 +3806,9 @@ public class MainFrame extends JFrame {
             JProgressBar bar = progressBars.get(slot);
             if (bar != null && bar.isVisible()) lines.add(bar.getString());
         }
+        CaseRepairWorker cr = caseRepair;
+        String crLine = cr == null ? null : cr.statusLine();
+        if (crLine != null) lines.add(crLine);
         return lines;
     }
 

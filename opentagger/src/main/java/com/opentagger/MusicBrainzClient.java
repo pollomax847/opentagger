@@ -75,6 +75,8 @@ public class MusicBrainzClient {
 
     /** Dernier JSON brut reçu — utilisé par TaggingWorker pour la mise en cache. */
     public String lastRawJson() { return lastRawJson; }
+    /** Code HTTP d'un échec définitif (404 : parution supprimée ou fusionnée…) sur la dernière requête, 0 sinon. */
+    public int lastHttpErrorStatus() { return lastHttpErrorStatus; }
 
     /**
      * Définit l'album préféré avant les appels de recherche — utilisé pour favoriser
@@ -1006,6 +1008,13 @@ public class MusicBrainzClient {
                                    String label, String catalogNo, String script,
                                    String albumArtistMbid, String releaseType, String originalYear,
                                    TagInfo releaseMeta) {}
+
+    /** Réponse brute de {@link #lookupRelease} (même URL, donc même cache) — pour qui a besoin des crédits d'artiste complets
+     *  (noms + « feat. », « & »…), que ReleaseTracklist réduit au premier nom. {@code null} si introuvable. */
+    public String lookupReleaseJson(String releaseMbid) throws Exception {
+        return getBodyCached(mbBaseUrl() + "/release/" + releaseMbid.trim()
+                + "?fmt=json&inc=recordings+artist-credits+release-groups+labels");
+    }
 
     public ReleaseTracklist lookupRelease(String releaseMbid) throws Exception {
         // +labels : sinon label/catalogNo restent structurellement vides pour tout fichier
