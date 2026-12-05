@@ -1318,8 +1318,8 @@ public class SettingsDialog extends JDialog {
         // ── Auto-capitalisation (opt-in) ─────────────────────────────────────────
         chkCapitalize = new JCheckBox(I18n.t("Capitaliser automatiquement titre/artiste/album"));
         chkCapitalize.setToolTipText(I18n.t(
-            "Désactivé par défaut : peut casser un nom stylisé intentionnellement (ex. \"will.i.am\", "
-            + "\"MC5\"). Appliqué en tout dernier, après script et enrichissement."));
+            "Ne corrige qu'un champ TOUT EN MAJUSCULES (2 mots ou plus) ou tout en minuscules ; une casse mixte, "
+            + "comme celle de MusicBrainz, est gardée telle quelle. Appliqué en tout dernier, après script et enrichissement."));
         tfCapitalizeLowercase = tf();
         tfCapitalizeLowercase.setToolTipText(I18n.t(
             "Mots gardés en minuscule sauf en début/fin (ex: de,le,la,the,of,and), séparés par virgule."));

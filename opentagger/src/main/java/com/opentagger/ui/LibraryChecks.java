@@ -465,24 +465,12 @@ public final class LibraryChecks {
 
     /** Tout en majuscules, sur au moins deux mots : « SWEET DREAMS ». Un mot seul (« ABBA », « HUMBLE. ») peut être voulu. */
     static boolean shouting(String s) {
-        if (s == null || s.trim().split("\\s+").length < 2) return false;
-        int upper = 0;
-        for (char ch : s.toCharArray()) {
-            if (Character.isLowerCase(ch)) return false;
-            if (Character.isUpperCase(ch)) upper++;
-        }
-        return upper >= 5;
+        return com.opentagger.TitleCaseFixer.shouting(s);   // même définition que la capitalisation au taguage
     }
 
     /** Tout en minuscules : « sweet dreams », « eurythmics ». */
     static boolean whispering(String s) {
-        if (s == null) return false;
-        int letters = 0;
-        for (char ch : s.toCharArray()) {
-            if (Character.isUpperCase(ch)) return false;
-            if (Character.isLetter(ch)) letters++;
-        }
-        return letters >= 4;
+        return com.opentagger.TitleCaseFixer.whispering(s);
     }
 
     /** Les tags disent l'inverse du nom de fichier « Artiste - Titre » ET l'artiste de l'album confirme que c'est le
