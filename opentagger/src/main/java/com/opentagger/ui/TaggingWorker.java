@@ -2210,9 +2210,17 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         if (!forceReidentify && Config.get().skipSongRecOnConfidentMb()) {
             String qaArtist = cleanSearchTerm(readTag(fichier, FieldKey.ARTIST));
             String qaTitle  = cleanSearchTerm(readTag(fichier, FieldKey.TITLE));
-            if (!qaArtist.isBlank() && !qaTitle.isBlank()
+            String[] qaFn = parseFilename(fichier);
+            boolean qaUsable = !qaArtist.isBlank() && !qaTitle.isBlank()
                     && !isGenericTag(qaArtist) && !isGenericTag(qaTitle)
-                    && !TagEnrichment.hasNonLatinChars(qaArtist) && !TagEnrichment.hasNonLatinChars(qaTitle)) {
+                    && !TagEnrichment.hasNonLatinChars(qaArtist) && !TagEnrichment.hasNonLatinChars(qaTitle);
+            // Nom et tags en désaccord : l'un des deux est faux, seule l'empreinte peut trancher (voir filenameContradictsTags).
+            if (qaUsable && filenameContradictsTags(qaFn[0], qaFn[1], qaArtist, qaTitle)) {
+                log(I18n.t("  MB texte rapide écarté : le nom du fichier contredit les tags (« %s – %s ») → vérification audio",
+                        qaArtist, qaTitle));
+                qaUsable = false;
+            }
+            if (qaUsable) {
                 try {
                     String qaHash   = MetadataCache.queryHash(qaArtist, qaTitle);
                     String qaCached = cache.getRecordingSearch(qaHash);
@@ -3112,6 +3120,38 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         for (String t : titles) titleSim = Math.max(titleSim,
                 TrackMatcher.titleSimilarity(t.toLowerCase(), String.valueOf(candTitle).toLowerCase()));
         return artistSim < 0.3 && titleSim < 0.6;
+    }
+
+    /**
+     * Le nom du fichier dit-il autre chose que ses tags ? Garde du raccourci « MB texte rapide » (2026-12-05) : ce raccourci
+     * cherche les tags sur MusicBrainz et saute toute vérification audio s'il trouve — vu en direct, « La Luna (radio
+     * version) (1999).mp3 » de Soléil, tagué à tort « Florent Campana – Et Dieu Pour Tous », a été identifié comme tel à 100
+     * alors qu'AcoustID reconnaît La Luna à 0,96. Quand le nom et les tags se contredisent, l'un des deux est faux et seule
+     * l'empreinte peut trancher. Un nom qui ne dit rien (« 03.mp3 », « Track 7 ») ne contredit rien.
+     */
+    static boolean filenameContradictsTags(String fnArtist, String fnTitle, String tagArtist, String tagTitle) {
+        String whole = fold(((fnArtist == null ? "" : fnArtist) + " " + (fnTitle == null ? "" : fnTitle)).trim());
+        if (fnTitle != null && !fnTitle.isBlank() && !isGenericTag(fnTitle) && tagTitle != null && !tagTitle.isBlank()) {
+            String ft = fold(coreTitle(fnTitle)), tt = fold(coreTitle(tagTitle));
+            boolean same = TrackMatcher.titleSimilarity(ft, tt) >= 0.6 || TrackMatcher.titleSimilarity(fold(fnTitle), fold(tagTitle)) >= 0.6
+                    || (!tt.isBlank() && wordsIn(tt, whole));
+            if (!same) return true;
+        }
+        if (fnArtist != null && !fnArtist.isBlank() && !isGenericTag(fnArtist)
+                && tagArtist != null && !tagArtist.isBlank() && !isGenericTag(tagArtist)) {
+            String fa = fold(fnArtist), ta = fold(tagArtist);
+            boolean same = TrackMatcher.titleSimilarity(fa, ta) >= 0.5 || wordsIncluded(fa, ta) || wordsIn(ta, whole);
+            if (!same) return true;
+        }
+        return false;
+    }
+
+    /** Tous les mots de {@code part} figurent dans {@code in}. */
+    private static boolean wordsIn(String part, String in) {
+        java.util.Set<String> wp = new java.util.HashSet<>(java.util.List.of(WORDS.split(part.trim())));
+        java.util.Set<String> wi = new java.util.HashSet<>(java.util.List.of(WORDS.split(in.trim())));
+        wp.remove(""); wi.remove("");
+        return !wp.isEmpty() && wi.containsAll(wp);
     }
 
     enum DurationGap { LONG_RECORDING, CUT, OTHER_VERSION }
