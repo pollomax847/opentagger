@@ -677,6 +677,8 @@ public class TagWriter {
         }
 
         Tag tag;
+        // Mesures d'iTunes (volume, silences d'encodage) : relevées AVANT de repartir d'un tag vide, remises à la fin.
+        Map<String, String> appleSound = clearExisting ? readAppleSound(audio.getTag()) : Map.of();
         if (clearExisting) {
             tag = audio.createDefaultTag();
             audio.setTag(tag);
@@ -907,7 +909,82 @@ public class TagWriter {
             try { tag.setField(preservedArt); } catch (Exception ignored) {}
         }
 
+        restoreAppleSound(tag, appleSound);
+
         audio.commit();
+    }
+
+    /**
+     * Mesures techniques qu'iTunes range dans le fichier : {@code iTunNORM} = le volume mesuré par son « Égaliseur de
+     * volume » (Sound Check), {@code iTunSMPB} = les silences ajoutés par l'encodeur, pour l'enchaînement sans blanc.
+     * Elles décrivent le SON, pas le morceau (même liste que {@link #SOUND_NAMES}). Jusqu'au 2026-12-05, avec
+     * {@code tags.clear_existing_tags=true}, {@code createDefaultTag()} les effaçait à chaque enregistrement : iTunes et
+     * les appareils Apple, qui ignorent ReplayGain, perdaient leur nivellement de volume (question de l'utilisateur :
+     * « l'appli détecte-t-elle les volumes comme iTunes ? »). MP3 : cadres COMM à description ; M4A : atomes
+     * {@code ----:com.apple.iTunes:}. Les autres formats n'en portent pas.
+     */
+    static final List<String> APPLE_SOUND = List.of("iTunNORM", "iTunSMPB");
+
+    static Map<String, String> readAppleSound(Tag tag) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (tag == null) return out;
+        try {
+            if (tag instanceof AbstractID3v2Tag id3) {
+                // getFields(COMMENT) et non getFields("COMM") : en ID3v2.2 le cadre s'appelle « COM ».
+                for (TagField f : id3.getFields(FieldKey.COMMENT)) {
+                    if (f instanceof AbstractID3v2Frame fr
+                            && fr.getBody() instanceof org.jaudiotagger.tag.id3.framebody.FrameBodyCOMM b) {
+                        String name = appleSoundName(b.getDescription());
+                        String text = b.getText();
+                        if (name != null && text != null && !text.isBlank()) out.putIfAbsent(name, text);
+                    }
+                }
+            } else if (tag instanceof Mp4Tag mp4) {
+                for (String name : APPLE_SOUND) {
+                    for (TagField f : mp4.getFields("----:com.apple.iTunes:" + name)) {
+                        if (f instanceof org.jaudiotagger.tag.mp4.field.Mp4TagReverseDnsField r
+                                && r.getContent() != null && !r.getContent().isBlank()) {
+                            out.putIfAbsent(name, r.getContent());
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) { /* tag illisible : rien à garder */ }
+        return out;
+    }
+
+    /** « itunnorm » → « iTunNORM » (casse d'iTunes), null si ce n'est pas une mesure à garder. */
+    private static String appleSoundName(String description) {
+        if (description == null) return null;
+        for (String n : APPLE_SOUND) if (n.equalsIgnoreCase(description.trim())) return n;
+        return null;
+    }
+
+    static void restoreAppleSound(Tag tag, Map<String, String> sound) {
+        for (Map.Entry<String, String> e : sound.entrySet()) {
+            try {
+                if (tag instanceof AbstractID3v2Tag id3) {
+                    var body = new org.jaudiotagger.tag.id3.framebody.FrameBodyCOMM(
+                            (byte) 0, "eng", e.getKey(), e.getValue());
+                    // Même choix de version de cadre que writeTxxx() (un tag ID3v2.2 attend des cadres « COM »).
+                    if (id3 instanceof ID3v24Tag) {
+                        ID3v24Frame frame = new ID3v24Frame("COMM");
+                        frame.setBody(body);
+                        id3.addField(frame);
+                    } else if (id3 instanceof ID3v22Tag) {
+                        ID3v23Frame tmp = new ID3v23Frame("COMM");
+                        tmp.setBody(body);
+                        id3.addField(new ID3v22Frame(tmp));
+                    } else {
+                        ID3v23Frame frame = new ID3v23Frame("COMM");
+                        frame.setBody(body);
+                        id3.addField(frame);
+                    }
+                } else if (tag instanceof Mp4Tag mp4) {
+                    writeMp4Freeform(mp4, e.getKey(), e.getValue());
+                }
+            } catch (Exception ignored) { /* une mesure perdue vaut mieux qu'un enregistrement raté */ }
+        }
     }
 
     // ── Fallback M4A via AtomicParsley ───────────────────────────────────────
