@@ -970,6 +970,26 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             }
             best = durationOk;
 
+            // Format long revérifié (voir findTags, tagsNameASong) : accepté s'il est reconnu à l'écoute, ou si MusicBrainz connaît
+            // un enregistrement de ce titre de MÊME durée (« Supper's Ready » 22:58, « Zimbabwe » 41 min). Pas sur le seul nom
+            // d'un enregistrement sans durée connue, ni comme « autre version » d'un morceau plus court (un concert des Grateful
+            // Dead de 30 min n'est pas celui de 17 min d'un autre soir) : ses tags restent alors tels quels.
+            if (longRecheck) {
+                String src = lastFindTagsSource.get();
+                boolean heard = MetadataCache.SOURCE_ACOUSTID.equals(src) || MetadataCache.SOURCE_SONGREC.equals(src);
+                int fileSec = entry.current.durationSec;
+                boolean sameLength = best.mbDurationSec > 0 && !FileEntry.isDurationMismatch(fileSec, best.mbDurationSec);
+                if (!heard && !sameLength) {
+                    entry.candidates = results;
+                    entry.status = FileEntry.Status.SKIPPED;
+                    entry.skipReason = com.opentagger.model.SkipReason.NOT_IDENTIFIED;
+                    entry.message = I18n.t("Format long (%d min) : « %s – %s » non confirmé à l'écoute ni par une durée MusicBrainz identique — tags laissés tels quels",
+                            fileSec / 60, entry.current.artist, entry.current.title);
+                    log("  SKIPPED " + entry.message);
+                    return;
+                }
+            }
+
             // Empreinte AcoustID acceptée à confiance élevée (acoustIdResultPlausible() la laisse passer
             // sans comparaison) mais SANS durée MusicBrainz pour la confirmer, et dont l'artiste ET le titre
             // n'ont aucun rapport avec le nom de fichier ni les tags : faux positif possible (constaté :
