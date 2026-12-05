@@ -237,8 +237,10 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
             } else if (mbr == null) {
                 log(I18n.t("  MB search: '%s' / '%s'", ti.artist, ti.title));
                 mbr = mbLookup(mb, ti, ti.title);
-                if (mbr == null && ti.title.contains("(")) {
-                    String clean = ti.title.replaceAll("\\s*\\([^)]*\\)\\s*$", "").trim();
+                // Seulement le featuring : retirer une parenthèse de version (« (Fort Romeau Remix) ») complétait le
+                // fichier avec l'album, l'année et les identifiants d'une AUTRE version — voir MatchScorer.withoutFeaturing().
+                String clean = MatchScorer.withoutFeaturing(ti.title);
+                if (mbr == null && !clean.equals(ti.title.trim())) {
                     log(I18n.t("  MB search (nettoyé): '%s'", clean));
                     mbr = mbLookup(mb, ti, clean);
                 }

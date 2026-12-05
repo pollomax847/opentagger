@@ -164,6 +164,26 @@ public final class MatchScorer {
         return 1;
     }
 
+    private static final Pattern TRAILING_FEATURING = Pattern.compile(
+            "(?iU)\\s*\\(\\s*(feat\\.?|ft\\.?|featuring|with|duet with|avec|en duo avec)(?:\\s|(?<=\\.))[^)]*\\)\\s*$");
+    /** « (Remastered 2024) », « (2011 Remaster) », « (Remastered Version) » : le même enregistrement, retravaillé. */
+    private static final Pattern TRAILING_REMASTER = Pattern.compile(
+            "(?iU)\\s*\\(\\s*(?:\\d{4}\\s+)?(?:digital(?:ly)?\\s+)?remaster(?:ed)?(?:\\s+\\d{4})?(?:\\s+version)?\\s*\\)\\s*$");
+
+    /**
+     * Le titre sans le featuring ni la mention de remasterisation finale entre parenthèses (« Le coach (feat. Vincenzo) »
+     * → « Le coach », « So Good, So Right (REMASTERED 2024) » → « So Good, So Right »), inchangé sinon.
+     * Remplace un « retirer la dernière parenthèse » qui retirait aussi la VERSION : « Magic Carillon (Classic Rework) »
+     * devenait « Magic Carillon », et la recherche MusicBrainz qui suivait prenait une autre version du morceau (vu en
+     * direct le 2026-12-05 : la version « Also Playable Mono remix » proposée pour le « Classic Rework » qu'avaient
+     * reconnu Shazam et le nom du fichier).
+     */
+    public static String withoutFeaturing(String title) {
+        if (title == null) return "";
+        String t = TRAILING_REMASTER.matcher(TRAILING_FEATURING.matcher(title).replaceFirst("")).replaceFirst("").trim();
+        return t.isEmpty() ? title.trim() : t;
+    }
+
     /** Pour CLASSER les versions d'un même morceau : le titre complet (« (live) », « (radio edit) ») passe devant. */
     static double titleRank(String fileTitle, String candTitle) {
         return Math.max(sim(fileTitle, candTitle), 0.9 * sim(coreTitle(fileTitle), coreTitle(candTitle)));

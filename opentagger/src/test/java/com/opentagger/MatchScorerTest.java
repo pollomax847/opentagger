@@ -240,4 +240,28 @@ public class MatchScorerTest {
         assertEquals(java.util.Set.of("acapella"), MatchScorer.versionMarkers("Song (A cappella)"));
         assertEquals(java.util.Set.of("karaoke"), MatchScorer.versionMarkers("Song [Karaoké Version]"));
     }
+
+    /** 2026-12-05 : « Magic Carillon (Classic Rework) » (Shazam + nom du fichier) cherché sans sa parenthèse, et la
+     *  version « Also Playable Mono remix » retenue. Seul le featuring se retire ; la version reste. */
+    @Test public void onlyTheFeaturingIsStrippedNeverTheVersion() {
+        assertEquals("Le coach", MatchScorer.withoutFeaturing("Le coach (feat. Vincenzo)"));
+        assertEquals("All This Love", MatchScorer.withoutFeaturing("All This Love (feat. Harlœ)"));
+        assertEquals("Same Girl", MatchScorer.withoutFeaturing("Same Girl (Duet with Usher)"));
+        assertEquals("Song", MatchScorer.withoutFeaturing("Song (ft.Someone)"));
+        assertEquals("Magic Carillon (Classic Rework)", MatchScorer.withoutFeaturing("Magic Carillon (Classic Rework)"));
+        assertEquals("Dreamscape (Fort Romeau Remix)", MatchScorer.withoutFeaturing("Dreamscape (Fort Romeau Remix)"));
+        assertEquals("Withdrawn (Live)", MatchScorer.withoutFeaturing("Withdrawn (Live)"));
+        assertEquals("(feat. X)", MatchScorer.withoutFeaturing("(feat. X)"));   // jamais un titre vide
+        // La remasterisation n'est pas une autre version : même enregistrement.
+        assertEquals("So Good, So Right", MatchScorer.withoutFeaturing("So Good, So Right (REMASTERED 2024)"));
+        assertEquals("Song", MatchScorer.withoutFeaturing("Song (2011 Remaster)"));
+        assertEquals("Summer Jam (Hyper Rave Sped Up)", MatchScorer.withoutFeaturing("Summer Jam (Hyper Rave Sped Up)"));
+        assertEquals("Feedback (Jody den Broeder Club Remix)",
+                MatchScorer.withoutFeaturing("Feedback (Jody den Broeder Club Remix)"));
+        // Et un candidat d'une autre version est bien reconnu comme tel.
+        assertTrue(MatchScorer.versionAgreement("Magic Carillon (Classic Rework)",
+                "Magic Carillon (Also Playable Mono remix)") < 1);
+        assertTrue(MatchScorer.versionAgreement("Dreamscape (Fort Romeau Remix)", "Dreamscape") < 1);
+        assertEquals(1.0, MatchScorer.versionAgreement("Le coach (feat. Vincenzo)", "Le coach"), 0);
+    }
 }

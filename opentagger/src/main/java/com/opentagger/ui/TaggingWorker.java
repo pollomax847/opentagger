@@ -2995,7 +2995,8 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             if (!srMb.isEmpty() && srMb.get(0).score >= 50) {
                 boolean durationOk = !(existingTags.durationSec > 0
                         && FileEntry.isDurationMismatch(existingTags.durationSec, srMb.get(0).mbDurationSec));
-                if (durationOk && songRecResultPlausible(fichier, srMb.get(0))) {
+                boolean sameVersion = sameVersionAsShazam(sr, srMb.get(0));
+                if (durationOk && sameVersion && songRecResultPlausible(fichier, srMb.get(0))) {
                     TagInfo best = srMb.get(0);
                     // SongRec comble ce que MB n'a pas (genre, année Shazam, album Shazam)
                     if (best.genre.isBlank()   && !sr.genre.isBlank())   best.genre  = sr.genre;
@@ -3006,6 +3007,9 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                     log(I18n.t("  SongRec→MB: %s – %s [%s] score=%s", best.artist, best.title, best.album, best.score));
                     lastFindTagsSource.set(MetadataCache.SOURCE_SONGREC);
                     return srMb;
+                } else if (!sameVersion) {
+                    // Autre version du morceau (déjà journalisé) : rien de suspect côté Shazam, on continue — au pire le
+                    // résultat Shazam seul, avec SON titre exact, plus bas.
                 } else if (!durationOk) {
                     // Durée incohérente avec CE candidat SongRec→MB précis (empreinte audio
                     // fiable sur un passage court/dégradé, mauvais enregistrement matché malgré
@@ -3032,13 +3036,16 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // MB sous le seuil alors qu'une recherche sur le titre seul matche parfaitement
             // — même correctif déjà présent dans le fallback SongRec plus loin dans la
             // cascade (voir plus bas "titre nettoyé"), qui manquait ici jusqu'à présent.
-            String cleanTitle = sr.title.replaceAll("\\s*\\([^)]*\\)\\s*$", "").trim();
+            // Seulement le featuring : une parenthèse de VERSION (« (Classic Rework) », « (Fort Romeau Remix) ») retirée
+            // ici faisait trouver une autre version du morceau — voir MatchScorer.withoutFeaturing().
+            String cleanTitle = MatchScorer.withoutFeaturing(sr.title);
             if (!cleanTitle.equals(sr.title) && !cleanTitle.isBlank()) {
                 List<TagInfo> srMbClean = mb.searchRecording(sr.artist, cleanTitle);
                 if (!srMbClean.isEmpty() && srMbClean.get(0).score >= 50) {
                     boolean durationOk = !(existingTags.durationSec > 0
                             && FileEntry.isDurationMismatch(existingTags.durationSec, srMbClean.get(0).mbDurationSec));
-                    if (durationOk && songRecResultPlausible(fichier, srMbClean.get(0))) {
+                    boolean sameVersion = sameVersionAsShazam(sr, srMbClean.get(0));
+                    if (durationOk && sameVersion && songRecResultPlausible(fichier, srMbClean.get(0))) {
                         TagInfo best = srMbClean.get(0);
                         if (best.genre.isBlank()   && !sr.genre.isBlank())   best.genre  = sr.genre;
                         if (best.year.isBlank()    && !sr.year.isBlank())    best.year   = sr.year;
@@ -3049,6 +3056,8 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                                 cleanTitle, best.artist, best.title, best.album, best.score));
                         lastFindTagsSource.set(MetadataCache.SOURCE_SONGREC);
                         return srMbClean;
+                    } else if (!sameVersion) {
+                        // Autre version (déjà journalisé) : même suite que ci-dessus.
                     } else if (!durationOk) {
                         // Même garde-fou que srMb ci-dessus.
                         log(I18n.t("  SongRec→MB (titre nettoyé) : autre durée (%ds vs %ds) → recherche continue",
@@ -3087,6 +3096,17 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             log(I18n.t("  SongRec WARN: %s", e.getMessage()));
             return null;
         }
+    }
+
+    /**
+     * Shazam a reconnu une version précise : le candidat MusicBrainz doit être cette version-là, pas une autre du même
+     * morceau (remix, live, karaoké… — voir MatchScorer.versionAgreement). Sinon il est écarté et journalisé ; Shazam
+     * seul garde alors son titre exact.
+     */
+    private boolean sameVersionAsShazam(TagInfo sr, TagInfo cand) {
+        if (MatchScorer.versionAgreement(sr.title, cand.title) >= 1) return true;
+        log(I18n.t("  SongRec→MB : « %s » est une autre version que « %s » (Shazam) → écarté", cand.title, sr.title));
+        return false;
     }
 
     /**
