@@ -2012,9 +2012,12 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 try {
                     TagInfo sr = songRec.recognize(fichier);
                     if (sr != null && !sr.artist.isBlank() && !sr.title.isBlank()) {
+                        shazamHeard.set(java.util.Map.entry(fichier, sr));   // la suite de la cascade reprend cette écoute
+                        // Artiste ET titre (2026-12-06) : l'artiste seul laissait passer un autre morceau du même artiste.
                         confirmed = TrackMatcher.titleSimilarity(
                                 sr.artist.toLowerCase(), existingTags.artist.toLowerCase())
-                                >= Config.get().trackMatchingThreshold();
+                                >= Config.get().trackMatchingThreshold()
+                                && sameTitle(sr.title, existingTags.title);
                         if (!confirmed) {
                             log(I18n.t("  tags MB existants ⚠ contredits par SongRec (%s – %s) → identification complète",
                                     sr.artist, sr.title));
@@ -2044,7 +2047,8 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                         TagInfo ai = ar.get(0);
                         confirmed = TrackMatcher.titleSimilarity(
                                 ai.artist.toLowerCase(), existingTags.artist.toLowerCase())
-                                >= Config.get().trackMatchingThreshold();
+                                >= Config.get().trackMatchingThreshold()
+                                && sameTitle(ai.title, existingTags.title);
                         if (!confirmed) {
                             log(I18n.t("  tags MB existants ⚠ contredits par AcoustID (%s – %s) → identification complète",
                                     ai.artist, ai.title));
@@ -2443,9 +2447,14 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // Ré-identification forcée : l'identifiant déjà écrit est justement ce qu'on revérifie. Il n'est repris que si Shazam a
             // entendu ce même morceau. Vu le 2026-12-06 : « Guy Gerber – What To Do » re-confirmé « Alesso – Take My Breath Away »
             // par son seul identifiant, alors que Shazam entendait Dr. Dre (écarté plus haut car contraire au nom du fichier).
+            // Hors re-taguage forcé : repris sauf si Shazam a entendu AUTRE CHOSE dans ce fichier (étape 0.5 ou seconde écoute
+            // d'AcoustID) — un identifiant contredit par l'écoute n'est plus validé à 100.
             if (t != null && (!t.artist.isBlank() || !t.title.isBlank()) && forceReidentify && !heardSameSong(fichier, t)) {
                 log(I18n.t("  identifiant existant « %s – %s » non confirmé à l'écoute → ignoré (ré-identification forcée)",
                         t.artist, t.title));
+            } else if (t != null && (!t.artist.isBlank() || !t.title.isBlank()) && heardOtherSong(fichier, t)) {
+                log(I18n.t("  identifiant existant « %s – %s » contredit à l'écoute (Shazam : %s – %s) → ignoré",
+                        t.artist, t.title, shazamHeard.get().getValue().artist, shazamHeard.get().getValue().title));
             } else if (t != null && (!t.artist.isBlank() || !t.title.isBlank())) {
                 log(I18n.t("  MBID lookup: %s – %s", t.artist, t.title));
                 t.score = 100;
@@ -3150,10 +3159,23 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         return heard != null && heard.getKey().equals(fichier) && sameSong(heard.getValue(), t);
     }
 
+    /** Shazam a-t-il entendu, dans CE fichier, un AUTRE morceau que {@code t} ? (rien entendu → non) */
+    private boolean heardOtherSong(File fichier, TagInfo t) {
+        var heard = shazamHeard.get();
+        return heard != null && heard.getKey().equals(fichier) && !heard.getValue().artist.isBlank()
+                && !sameSong(heard.getValue(), t);
+    }
+
+    /** Même titre de base (sans parenthèses de version/feat.), à l'orthographe près. */
+    static boolean sameTitle(String a, String b) {
+        if (a == null || b == null || a.isBlank() || b.isBlank()) return false;
+        return TrackMatcher.titleSimilarity(coreTitle(a.toLowerCase()), coreTitle(b.toLowerCase())) >= 0.7;
+    }
+
     static boolean sameSong(TagInfo heard, TagInfo t) {
         if (heard == null || t == null || heard.artist.isBlank() || heard.title.isBlank()) return false;
         return TrackMatcher.titleSimilarity(heard.artist.toLowerCase(), t.artist.toLowerCase()) >= 0.5
-                && TrackMatcher.titleSimilarity(coreTitle(heard.title.toLowerCase()), coreTitle(t.title.toLowerCase())) >= 0.7;
+                && sameTitle(heard.title, t.title);
     }
 
     /** Dernière écoute Shazam de CE fil (fichier, résultat) : la seconde écoute d'AcoustID et l'étape SongRec ne paient

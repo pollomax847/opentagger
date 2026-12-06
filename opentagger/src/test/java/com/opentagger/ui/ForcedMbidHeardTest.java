@@ -26,6 +26,13 @@ public class ForcedMbidHeardTest {
         assertFalse(TaggingWorker.sameSong(song("Fedde Le Grand & Bluckther", "Skank (Bluckther Remix)"), song("Alesso", "Skank")));
     }
 
+    @Test public void theSameArtistsOtherSongIsNotTheStoredSong() {
+        assertFalse(TaggingWorker.sameSong(song("2 Colors", "Number One"), song("2 Colors", "You Look Like the Sun")));
+        assertFalse(TaggingWorker.sameTitle("Number One", "You Look Like the Sun"));
+        assertTrue(TaggingWorker.sameTitle("Dis-moi", "Dis moi"));
+        assertTrue(TaggingWorker.sameTitle("Only Girl (In the World) (Mixin Marc radio mix)", "Only Girl (In the World)"));
+    }
+
     @Test public void nothingHeardConfirmsNothing() {
         assertFalse(TaggingWorker.sameSong(null, song("Alesso", "Take My Breath Away")));
         assertFalse(TaggingWorker.sameSong(song("", ""), song("Alesso", "Take My Breath Away")));
