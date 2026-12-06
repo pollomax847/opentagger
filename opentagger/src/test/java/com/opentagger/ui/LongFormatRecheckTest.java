@@ -52,6 +52,8 @@ public class LongFormatRecheckTest {
         assertTrue(TaggingWorker.namesOneTrack("Sweet Love (Blacksmith Remix)"));
         assertTrue(TaggingWorker.namesOneTrack("Satisfaction [Radio Edit]"));
         assertTrue(TaggingWorker.namesOneTrack("Promises feat. Sam Smith"));
+        assertTrue(TaggingWorker.namesOneTrack("Gimme (Extended Version, Parts 1 & 2)"));   // Beck, 25 min (2026-12-06)
+        assertTrue(TaggingWorker.namesOneTrack("Dark Star (2013 Remaster)"));
         assertFalse(TaggingWorker.namesOneTrack("For Lack of a Better Name (continuous mix)"));
         assertFalse(TaggingWorker.namesOneTrack("Defected in the House Amsterdam 09 (Continuous DJ Mix)"));
         assertFalse(TaggingWorker.namesOneTrack("Mix Bar Live 15 Aout 2015"));

@@ -1470,7 +1470,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
 
     /** Mention de version propre à UN morceau : « (Fernando Tessis Remix) », « (Radio Edit) », « (Original Mix) », « feat. ». */
     private static final java.util.regex.Pattern TRACK_VERSION = java.util.regex.Pattern.compile(
-            "(?iU)[(\\[][^)\\]]*\\b(remix|rmx|edit|rework|bootleg|dub|vip|original mix|extended mix|club mix|radio mix)\\b[^)\\]]*[)\\]]"
+            "(?iU)[(\\[][^)\\]]*\\b(remix|rmx|edit|rework|bootleg|dub|vip|version|remaster|remastered|original mix|extended mix|club mix|radio mix)\\b[^)\\]]*[)\\]]"
             + "|\\s(feat\\.?|ft\\.)\\s");
 
     /** Format long revérifié : confirmé par l'empreinte AcoustID, ou par un enregistrement MusicBrainz de même durée.
@@ -4222,6 +4222,18 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
      * Tente de deviner artiste et titre depuis le nom de fichier.
      * Supporte "Artiste - Titre.mp3" et "Titre.mp3".
      */
+    /** Premier « - » hors parenthèses et crochets, ou -1. */
+    static int topLevelDash(String s) {
+        int depth = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '(' || c == '[') depth++;
+            else if ((c == ')' || c == ']') && depth > 0) depth--;
+            else if (depth == 0 && s.startsWith(" - ", i)) return i;
+        }
+        return -1;
+    }
+
     static String[] parseFilename(File f) {
         String name = f.getName().replaceFirst("\\.[^.]+$", "").trim(); // retirer extension
         // Retirer un suffixe "-temp-NNNNN" résiduel d'un outil externe — voir stripTrailingTempSuffix().
@@ -4270,7 +4282,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // ce même segment répété tel quel. Dans les deux cas, seul ce qui suit le second tiret
             // est le vrai titre — repéré en direct (2026-08-12) sur un lot de fichiers "Non
             // identifié" au format "NN - Artiste - NomCompilation - Titre".
-            int innerSep = titlePart.indexOf(" - ");
+            // Tiret ENTRE parenthèses ignoré : « In The Mix (Sat. 22-08-2020) (Special Grandmix Part 3 - Earth, Wind & Fire
+            // And Friends) » donnait le titre « Earth, Wind & Fire And Friends) » (la date passait pour une année de
+            // compilation), écrit tel quel par le repli « mix » (vu le 2026-12-06).
+            int innerSep = topLevelDash(titlePart);
             if (innerSep > 0) {
                 String left  = titlePart.substring(0, innerSep).trim();
                 String right = titlePart.substring(innerSep + 3).trim();
