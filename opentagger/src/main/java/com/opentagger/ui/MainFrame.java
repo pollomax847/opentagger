@@ -5362,6 +5362,8 @@ public class MainFrame extends JFrame {
      * résolu. Construit maintenant sa propre liste strictement PENDING et appelle
      * continueStartTagging() directement, sans repasser par le filtre large de startTagging().
      */
+    private long lastEmptyRequestTryMs = 0;
+
     private void scheduleAutoTaggingFollowUp() {
         javax.swing.Timer t = new javax.swing.Timer(5000, null);
         t.addActionListener(e -> {
@@ -5384,7 +5386,20 @@ public class MainFrame extends JFrame {
             for (FileEntry fe : tableModel.allEntries())
                 if (fe.selected && fe.status == FileEntry.Status.PENDING && !fe.awaitingScan) pending.add(fe);
             boolean request = java.nio.file.Files.isRegularFile(java.nio.file.Paths.get(Config.configDir(), "reidentify_request.txt"));
-            if (!pending.isEmpty() || request) { continueStartTagging(pending, 0, false); return; }
+            if (!pending.isEmpty()) { continueStartTagging(pending, 0, false); return; }
+            if (request) {
+                // Demande de ré-identification seule, scan en cours : ses fichiers ne sont peut-être pas encore chargés. Avant, le
+                // lot vide qui en résultait arrêtait cette surveillance jusqu'à la fin d'un scan de dossier — 20 min et plus sur
+                // MyBook/Toshiba (vu le 2026-12-06 à 21:04 : aucun taguage pendant que des fichiers en attente se chargeaient).
+                long now = System.currentTimeMillis();
+                if (activeScanWorkers.isEmpty() || now - lastEmptyRequestTryMs >= 60_000) {
+                    lastEmptyRequestTryMs = now;
+                    continueStartTagging(pending, 0, false);
+                }
+                if (WorkerHub.get().current(WorkerHub.TaskKind.TAGGING).isEmpty() && !activeScanWorkers.isEmpty())
+                    scheduleAutoTaggingFollowUp();
+                return;
+            }
             if (!activeScanWorkers.isEmpty()) scheduleAutoTaggingFollowUp(); // rien de neuf pour l'instant — on réessaiera
         });
         t.setRepeats(false);
