@@ -384,7 +384,9 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             boolean fromSurplus = false;
             synchronized (candidateIndex) {
                 // D'abord une copie en réserve du MÊME enregistrement (preuve exacte), puis la recherche par titre parmi les non reconnus.
-                hit = claimSurplus(surplus, track.recordingMbid(), relMbid);
+                hit = claimSurplus(surplus, track.recordingMbid(), relMbid, track.title(), refused -> publish(I18n.t(
+                        "  ✗ doublon %s non réaffecté à « %s » : son nom ne correspond pas au titre « %s » (identification douteuse)",
+                        refused.filename(), tl.album(), track.title())));
                 fromSurplus = hit != null;
                 if (hit == null) hit = findCandidate(candidateIndex, track, releaseDiscTotal, anchorDirs);
                 if (hit == null) {
@@ -561,14 +563,49 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
 
     /** Retire et renvoie une copie en réserve de {@code recordingMbid} qui vient d'une AUTRE release que {@code forRelease}. */
     static FileEntry claimSurplus(Map<String, List<SurplusCopy>> surplus, String recordingMbid, String forRelease) {
+        return claimSurplus(surplus, recordingMbid, forRelease, null, null);
+    }
+
+    /**
+     * Idem, mais une copie dont le NOM de fichier contredit le titre de la piste n'est pas prise ({@code refused} est
+     * prévenu). Une copie en réserve n'est « le même enregistrement » que si son identification est juste ; or c'est
+     * justement parmi les copies d'un même enregistrement que s'accumulent les fichiers mal reconnus. Vu le 2026-12-06,
+     * premier créneau réel : « La Zarra - Sans moi (Lyrics video) » (reconnu « My Salsa » de Franglish) donné à
+     * « NRJ Music Awards 2020 » comme « My Salsa », « Mi Gna » donné à « NRJ Hit Music Only 2019 » comme « Tu ne le vois
+     * pas » ; les 7 autres du même créneau avaient le bon titre dans leur nom.
+     */
+    static FileEntry claimSurplus(Map<String, List<SurplusCopy>> surplus, String recordingMbid, String forRelease,
+                                  String trackTitle, java.util.function.Consumer<FileEntry> refused) {
         if (surplus == null || recordingMbid == null || recordingMbid.isBlank()) return null;
         List<SurplusCopy> list = surplus.get(recordingMbid);
         if (list == null) return null;
         for (java.util.Iterator<SurplusCopy> it = list.iterator(); it.hasNext(); ) {
             SurplusCopy c = it.next();
-            if (!c.originRelease().equals(forRelease)) { it.remove(); return c.entry(); }
+            if (c.originRelease().equals(forRelease)) continue;
+            if (trackTitle != null && !fileNameAgreesWithTitle(c.entry().file.getName(), trackTitle)) {
+                if (refused != null) refused.accept(c.entry());
+                continue;
+            }
+            it.remove();
+            return c.entry();
         }
         return null;
+    }
+
+    /** Vrai sauf si le nom du fichier porte un vrai titre, différent de {@code trackTitle} (parenthèses, crochets et
+     *  featuring ignorés des deux côtés : « (Clip officiel) », « (2) », « ft. X »). Un nom sans titre exploitable
+     *  (« 07.mp3 », « Track 05 ») ne contredit rien. */
+    static boolean fileNameAgreesWithTitle(String fileName, String trackTitle) {
+        String f = titleCore(filenameTitle(fileName)), t = titleCore(trackTitle);
+        if (f.isEmpty() || t.isEmpty() || isGenericTitle(f)) return true;
+        if (f.equals(t) || (" " + f + " ").contains(" " + t + " ") || (" " + t + " ").contains(" " + f + " ")) return true;
+        return com.opentagger.TrackMatcher.titleSimilarity(f, t) >= 0.8;
+    }
+
+    private static String titleCore(String s) {
+        if (s == null) return "";
+        String t = com.opentagger.MatchScorer.withoutFeaturing(s.replaceAll("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]", " ").trim());
+        return com.opentagger.AlbumMatcher.norm(t.replace("&", " and ").replaceAll("['’‘ʼ`´]", ""));
     }
 
     private static long fileSize(FileEntry e) {

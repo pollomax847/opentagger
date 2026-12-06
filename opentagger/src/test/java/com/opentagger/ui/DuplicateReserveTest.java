@@ -1,6 +1,7 @@
 package com.opentagger.ui;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -63,5 +64,36 @@ public class DuplicateReserveTest {
         assertNull(AlbumCompletionWorker.claimSurplus(reserve, "rec-x", "A"));
         assertNull(AlbumCompletionWorker.claimSurplus(reserve, "", "A"));
         assertNull(AlbumCompletionWorker.claimSurplus(null, "rec-x", "A"));
+    }
+
+    @Test
+    public void aReservedCopyWhoseFileNameIsAnotherSongIsNotGivenAway() {
+        // Premier créneau réel, 2026-12-06 : 2 doublons sur 9 portaient l'identification d'une autre chanson.
+        assertFalse(AlbumCompletionWorker.fileNameAgreesWithTitle("La Zarra -  Sans moi  (Lyrics video).mp3", "My Salsa"));
+        assertFalse(AlbumCompletionWorker.fileNameAgreesWithTitle("Mi Gna.mp3", "Tu ne le vois pas"));
+        // Les 7 bons du même créneau.
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("07 - Si on Disait (3).mp3", "Si on disait"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("12 - Master KG - Jerusalema (feat. Nomcebo Zikode) (Edit).mp3", "Jerusalema"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("Slimane - La Recette (Clip Officiel).mp3", "La Recette"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("Angèle - Libre [ CLIP OFFICIEL ].mp3", "Libre"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("P!NK - Walk Me Home (Official Video) (2).mp3", "Walk Me Home"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle(
+                "Mark Ronson - Nothing Breaks Like a Heart (Official Video) ft. Miley Cyrus (2).mp3", "Nothing Breaks Like a Heart"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("M. Pokora - Les planètes (Clip officiel).mp3", "Les Planètes"));
+        // Un nom sans titre ne contredit rien.
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("07.mp3", "Sans moi"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("Track 05.mp3", "Sans moi"));
+    }
+
+    @Test
+    public void aRefusedCopyStaysInTheReserveAndTheNextGoodOneIsTaken() {
+        Map<String, List<AlbumCompletionWorker.SurplusCopy>> reserve = new HashMap<>();
+        FileEntry wrong = entry("La Zarra - Sans moi.mp3"), right = entry("Franglish - My Salsa (2).mp3");
+        reserve.put("rec-salsa", new ArrayList<>(List.of(new AlbumCompletionWorker.SurplusCopy(wrong, "A"),
+                new AlbumCompletionWorker.SurplusCopy(right, "A"))));
+        List<FileEntry> refused = new ArrayList<>();
+        assertSame(right, AlbumCompletionWorker.claimSurplus(reserve, "rec-salsa", "B", "My Salsa", refused::add));
+        assertEquals(List.of(wrong), refused);
+        assertNull(AlbumCompletionWorker.claimSurplus(reserve, "rec-salsa", "C", "My Salsa", null));
     }
 }
