@@ -95,6 +95,23 @@ public class DuplicateReserveTest {
         assertFalse(AlbumCompletionWorker.fileNameAgreesWithTitle("03 - Ruede Hagelstein - Emergency (Original Mix).mp3", "Girls Just Want to Have Fun"));
         assertFalse("trois mots sur quatre, pas deux sur trois",
                 AlbumCompletionWorker.fileNameAgreesWithTitle("Love Me Tender.mp3", "Love Me Do"));
+        // Créneau de 22:49.
+        assertFalse(AlbumCompletionWorker.fileNameAgreesWithTitle("04 Lifeline (Steven Wilson Remix).mp3", "Lifeline"));
+        assertFalse(AlbumCompletionWorker.fileNameAgreesWithTitle("14 - The Christmas Waltz (Alternate Take).mp3", "The Christmas Waltz"));
+        assertFalse("même titre, autre artiste",
+                AlbumCompletionWorker.fileNameAgrees("13 - Martin Solveig - My Love.mp3", "My Love", "Justin Timberlake feat. T.I."));
+        assertFalse(AlbumCompletionWorker.fileNameAgrees("23 - Haiducii - I Love You More and More.mp3", "More and More", "Captain Hollywood Project"));
+        assertFalse(AlbumCompletionWorker.fileNameAgrees("57 - Dj Trance - Stand by Me.mp3", "Adagio for Strings", "Tiësto"));
+        assertTrue(AlbumCompletionWorker.fileNameAgrees(
+                "J.J. Goldman - Jean-Jacques Goldman La collection 81-89 - 02 - Sans Un Mot.mp3", "Sans un mot", "Jean-Jacques Goldman"));
+        assertTrue(AlbumCompletionWorker.fileNameAgrees(
+                "Vitaa - J4m - 03 - Un peu de rêve (feat. Claudio Capeo).mp3", "Un peu de rêve", "Vitaa & Claudio Capeo"));
+        assertTrue("pas d'artiste dans « 1957_092 »", AlbumCompletionWorker.fileNameAgrees(
+                "1957_092 - Frankie Laine & The Easy Riders - Love Is A Golden Ring (96 M 2.30).mp3", "Love Is a Golden Ring", "Frankie Laine"));
+        assertTrue(AlbumCompletionWorker.fileNameAgrees("11 - The Beach Boys - Surfin' Safari.mp3", "Surfin’ Safari", "The Beach Boys"));
+        assertTrue(AlbumCompletionWorker.fileNameAgrees("097. Kris Kross - Jump.mp3", "Jump", "Kris Kross"));
+        assertTrue("« Titre - Stereo »", AlbumCompletionWorker.fileNameAgrees("217 Breakaway - Stereo.mp3", "Break Away", "The Beach Boys"));
+        assertTrue(AlbumCompletionWorker.fileNameAgrees("13 - White Christmas.mp3", "White Christmas", "Frank Sinatra"));
         // Un nom sans titre ne contredit rien.
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("07.mp3", "Sans moi"));
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("Track 05.mp3", "Sans moi"));

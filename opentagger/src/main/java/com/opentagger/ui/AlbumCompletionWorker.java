@@ -395,7 +395,7 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             boolean fromSurplus = false;
             synchronized (candidateIndex) {
                 // D'abord une copie en réserve du MÊME enregistrement (preuve exacte), puis la recherche par titre parmi les non reconnus.
-                hit = claimSurplus(surplus, track.recordingMbid(), relMbid, track.title(), refused -> publish(I18n.t(
+                hit = claimSurplus(surplus, track.recordingMbid(), relMbid, track.title(), track.artist(), refused -> publish(I18n.t(
                         "  ✗ doublon %s non réaffecté à « %s » : son nom ne correspond pas au titre « %s » (identification douteuse)",
                         refused.filename(), tl.album(), track.title())));
                 fromSurplus = hit != null;
@@ -598,13 +598,18 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
      */
     static FileEntry claimSurplus(Map<String, List<SurplusCopy>> surplus, String recordingMbid, String forRelease,
                                   String trackTitle, java.util.function.Consumer<FileEntry> refused) {
+        return claimSurplus(surplus, recordingMbid, forRelease, trackTitle, null, refused);
+    }
+
+    static FileEntry claimSurplus(Map<String, List<SurplusCopy>> surplus, String recordingMbid, String forRelease,
+                                  String trackTitle, String trackArtist, java.util.function.Consumer<FileEntry> refused) {
         if (surplus == null || recordingMbid == null || recordingMbid.isBlank()) return null;
         List<SurplusCopy> list = surplus.get(recordingMbid);
         if (list == null) return null;
         for (java.util.Iterator<SurplusCopy> it = list.iterator(); it.hasNext(); ) {
             SurplusCopy c = it.next();
             if (c.originRelease().equals(forRelease)) continue;
-            if (trackTitle != null && !fileNameAgreesWithTitle(c.entry().file.getName(), trackTitle)) {
+            if (trackTitle != null && !fileNameAgrees(c.entry().file.getName(), trackTitle, trackArtist)) {
                 if (refused != null) refused.accept(c.entry());
                 continue;
             }
@@ -635,7 +640,36 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
 
     private static boolean titleAgrees(String f, String t) {
         if (f.equals(t) || (" " + f + " ").contains(" " + t + " ") || (" " + t + " ").contains(" " + f + " ")) return true;
+        // « Breakaway » / « Break Away »
+        String fs = f.replace(" ", ""), ts = t.replace(" ", "");
+        if (ts.length() >= 6 && fs.startsWith(ts) || fs.length() >= 6 && ts.startsWith(fs)) return true;
         return com.opentagger.TrackMatcher.titleSimilarity(f, t) >= 0.8 || wordsCovered(f, t);
+    }
+
+    /** {@link #fileNameAgreesWithTitle} et, si le nom porte un artiste (« Artiste - Titre »), qu'il ne soit pas un tout autre
+     *  artiste que celui de la piste : « 13 - Martin Solveig - My Love » n'est pas « My Love » de Justin Timberlake (vu le
+     *  2026-12-06, même titre, autre chanson). Un seul mot en commun suffit (« J.J. Goldman » / « Jean-Jacques Goldman »). */
+    static boolean fileNameAgrees(String fileName, String trackTitle, String trackArtist) {
+        if (!fileNameAgreesWithTitle(fileName, trackTitle)) return false;
+        String nameArtist = filenameArtist(fileName);
+        // « 217 Breakaway - Stereo » : ce qui est avant « - » est le titre, pas un artiste.
+        String na = titleCore(nameArtist), t = titleCore(trackTitle);
+        if (!na.isEmpty() && !t.isEmpty() && titleAgrees(na, t)) return true;
+        return !artistsClearlyDiffer(nameArtist, trackArtist);
+    }
+
+    static boolean artistsClearlyDiffer(String fromName, String trackArtist) {
+        if (fromName == null || trackArtist == null || !fromName.matches(".*\\p{L}.*") || trackArtist.isBlank()) return false;
+        if (TaggingWorker.isGenericTag(fromName) || CompilationClusterWorker.isVariousArtists(fromName)
+                || CompilationClusterWorker.isVariousArtists(trackArtist)) return false;
+        if (com.opentagger.MatchScorer.artistScore(fromName, trackArtist) >= 0.5) return false;
+        java.util.Set<String> a = new java.util.HashSet<>(), b = new java.util.HashSet<>();
+        for (String w : com.opentagger.AlbumMatcher.norm(fromName.replace(".", "")).split(" ")) if (w.length() >= 3) a.add(w);
+        for (String w : com.opentagger.AlbumMatcher.norm(trackArtist.replace(".", "")).split(" ")) if (w.length() >= 3) b.add(w);
+        a.removeAll(java.util.Set.of("the", "and", "feat", "les", "dj"));
+        if (a.isEmpty()) return false;
+        for (String w : a) if (b.contains(w)) return false;
+        return true;
     }
 
     /** Trois mots de la piste sur quatre dans le nom, à une faute près par mot : « Gunfight At The Ok Coral » /
@@ -764,6 +798,9 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
                     : filenameArtist(cPath.getFileName().toString());
             int candSec = c.current != null ? c.current.durationSec : 0;
             boolean sameFolder = cPath.getParent() != null && anchorDirs.contains(cPath.getParent());
+            // Les tags passent avant le nom pour candTitle ; mais un nom qui désigne un autre morceau ou un autre artiste est une
+            // contradiction (vu le 2026-12-06 : « 57 - Dj Trance - Stand by Me » donné à « Adagio for Strings » sur la foi de ses tags).
+            if (!fileNameAgrees(cPath.getFileName().toString(), track.title(), track.artist())) continue;
             if (!plausible(candTitle, candArtist, candSec, sameFolder, c.status == FileEntry.Status.SKIPPED,
                     track.title(), track.artist(), track.lengthMs())) continue;
             TagInfo candTags = new TagInfo();
