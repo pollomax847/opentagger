@@ -84,6 +84,8 @@ public class DuplicateReserveTest {
         assertFalse(AlbumCompletionWorker.fileNameAgreesWithTitle(
                 "Merle Haggard - Things Aren't Funny Anymore [D Karaoke].mp3", "Things Aren’t Funny Anymore"));
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("05 Gunfight At The Ok Coral.mp3", "Gunfight at O.K. Corral"));
+        assertFalse("un mashup n'est pas l'original", AlbumCompletionWorker.fileNameAgreesWithTitle(
+                "Chris Brown X Pretty Ricky - Summer Too Hot Your Body (Glenn-D Mashup) (Dirty) 90.mp3", "Summer Too Hot"));
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle(
                 "26. Une Jolie Fleur (Dans Une Peau D'Vache) (Mono).mp3", "Une jolie fleur (dans une peau d’ vache)"));
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("68. Tonton Nestor (Album Version).mp3", "Tonton Nestor"));

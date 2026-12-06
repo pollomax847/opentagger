@@ -116,7 +116,7 @@ public final class MatchScorer {
      *  ou après « - » : « Live Forever » n'est pas une version live. */
     private static final Pattern VERSION_MARKER = Pattern.compile(
             "(?iU)\\b(karaok[eé]|instrumental|a ?cap+el+a|live|en direct|acoustic|acoustique|unplugged|demo|remix|rmx|"
-            + "slowed|sped up|nightcore|workout|cover|reprise)\\b");
+            + "slowed|sped up|nightcore|workout|cover|reprise|mash-?up|bootleg)\\b");
     private static final Pattern BPM = Pattern.compile("(?i)\\b(\\d{2,3})\\s*bpm\\b");
 
     /** Ce qui, dans un titre, précise la version : parenthèses, crochets et « - … » final. */
@@ -140,6 +140,7 @@ public final class MatchScorer {
             else if (w.equals("en direct")) w = "live";
             else if (w.equals("acoustique")) w = "acoustic";
             else if (w.contains("cap")) w = "acapella";
+            else if (w.startsWith("mash")) w = "mashup";
             out.add(w);
         }
         return out;
