@@ -4380,6 +4380,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         return -1;
     }
 
+    /** « Album - NN - Titre » (ou « Album - 1-NN - Titre ») une fois l'artiste retiré du nom de fichier. */
+    private static final java.util.regex.Pattern ALBUM_TRACK_TITLE =
+            java.util.regex.Pattern.compile("^(.+?) - (?:\\d-)?\\d{1,3} - (.+)$");
+
     static String[] parseFilename(File f) {
         String name = f.getName().replaceFirst("\\.[^.]+$", "").trim(); // retirer extension
         // Retirer un suffixe "-temp-NNNNN" résiduel d'un outil externe — voir stripTrailingTempSuffix().
@@ -4420,6 +4424,15 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // Beach Boys") : le split ci-dessus laisse le numéro de piste collé au DÉBUT du titre.
             // Repéré en direct (2026-08-11) sur le même lot que le correctif ci-dessus.
             titlePart = stripLeadingNumericPrefix(titlePart);
+            // Motif "Artiste - Album - NN - Titre" : le nommage du renommeur d'OpenTagger lui-même. Sans ce cas, une
+            // ré-identification forcée cherchait le titre « Palermo Hollywood - 02 - Miss Miss » et la recherche tolérante
+            // trouvait la chanson « Palermo Hollywood » à 100 (vu le 2026-12-06). L'album est écarté s'il est hors parenthèses.
+            java.util.regex.Matcher albumTrack = ALBUM_TRACK_TITLE.matcher(titlePart);
+            if (albumTrack.matches()) {
+                String album = albumTrack.group(1);
+                if (album.chars().filter(c -> c == '(').count() == album.chars().filter(c -> c == ')').count())
+                    titlePart = albumTrack.group(2).trim();
+            }
             // Motif "Artiste - Compilation - Titre" (ex. "Lynda - 100 Hits Summer 2024 - Beau
             // Parleur") ou titre dupliqué "Artiste - Titre - Titre" (ex. "SANTI - Todo De Ti -
             // Todo De Ti") : un second tiret dans titlePart signale soit un nom de compilation/
