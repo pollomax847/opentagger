@@ -193,10 +193,7 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
             if (tracklist == null || !isVariousArtists(tracklist.albumArtist())) return null;
 
             TagInfo updated = entry.result.copy();
-            updated.album         = match.releaseTitle();
-            updated.albumArtist   = Config.get().vaName();
-            updated.isCompilation = "1";
-            updated.releaseMbid   = match.releaseId();
+            relinkToRelease(updated, tracklist, match.releaseTitle(), match.releaseId());
 
             if (tracklist != null) {
                 int maxDisc = tracklist.tracks().stream()
@@ -209,6 +206,7 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
                         updated.discNo    = String.valueOf(t.disc());
                         updated.discTotal = String.valueOf(maxDisc);
                     }
+                    updated.releaseTrackMbid = t.trackMbid() == null ? "" : t.trackMbid();
                     break;
                 }
             }
@@ -244,6 +242,46 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
             return null;
         }
     }
+
+    /**
+     * Relie la piste à la compilation : TOUT le contexte de parution vient de cette compilation. Avant (jusqu'au
+     * 2026-12-06), seuls l'album, l'artiste d'album, la case compilation et l'identifiant de parution changeaient :
+     * l'identifiant d'artiste d'album, le groupe de parution, le type, le pays, le code-barres, le label… restaient ceux de
+     * l'album studio (« Memories » relié à « NRJ Hit Music Only 2010 » gardait l'identifiant de David Guetta comme artiste
+     * d'album et le type « album » de « One Love »).
+     */
+    static void relinkToRelease(TagInfo updated, MusicBrainzClient.ReleaseTracklist tl, String releaseTitle, String releaseId) {
+        updated.album            = releaseTitle;
+        updated.albumArtist      = Config.get().vaName();
+        updated.albumArtistSort  = Config.get().vaName();
+        updated.isCompilation    = "1";
+        updated.releaseMbid      = releaseId;
+        updated.releaseTrackMbid = "";
+        String[] releaseLevel = { "albumArtistMbid", "releaseGroupMbid", "releaseType", "releaseStatus", "country", "barcode",
+                "label", "catalogNo", "script", "media", "amazonId", "date", "originalReleaseMbid", "releaseOfficialUrl",
+                "releaseWikipediaUrl", "releaseDiscogsUrl", "discogsId", "discogsMasterId", "discogsFormat", "discId" };
+        for (String f : releaseLevel) {
+            try { TagInfo.class.getField(f).set(updated, ""); }
+            catch (ReflectiveOperationException e) { throw new IllegalStateException("TagInfo." + f, e); }
+        }
+        updated.isLive = ""; updated.isSoundtrack = ""; updated.isGreatestHits = "";
+        if (tl == null) return;
+        updated.albumArtistMbid  = nz(tl.albumArtistMbid());
+        if (!nz(tl.albumArtistSort()).isBlank()) updated.albumArtistSort = tl.albumArtistSort();
+        updated.releaseGroupMbid = nz(tl.releaseGroupMbid());
+        updated.releaseType      = nz(tl.releaseType());
+        updated.releaseStatus    = nz(tl.releaseStatus());
+        updated.country          = nz(tl.country());
+        updated.barcode          = nz(tl.barcode());
+        updated.label            = nz(tl.label());
+        updated.catalogNo        = nz(tl.catalogNo());
+        updated.script           = nz(tl.script());
+        if (!nz(tl.year()).isBlank()) updated.year = tl.year();   // l'année de l'album = celle de la compilation
+        updated.applyReleaseLevelFrom(tl.releaseMeta());
+        updated.isCompilation    = "1";
+    }
+
+    private static String nz(String s) { return s == null ? "" : s; }
 
     static boolean isVariousArtists(String albumArtist) {
         if (albumArtist == null) return false;

@@ -78,4 +78,31 @@ public class CompilationAndAlbumSlotsTest {
         assertTrue(CompilationClusterWorker.looksLikeCompilationTrack(tagged("/m/NRJ Hits 2019/01.mp3", "Feel It Still", "Portugal. The Man"), series));
         assertFalse(CompilationClusterWorker.looksLikeCompilationTrack(tagged("/m/Muse/Drones/01.mp3", "Drones", "Muse"), series));
     }
+
+    @Test public void aTrackRelinkedToACompilationTakesTheWholeReleaseContextOfThatCompilation() {
+        TagInfo studio = new TagInfo();
+        studio.artist = "David Guetta"; studio.title = "Memories"; studio.recordingMbid = "rec";
+        studio.album = "One Love"; studio.albumArtist = "David Guetta"; studio.albumArtistMbid = "guetta-id";
+        studio.releaseMbid = "one-love"; studio.releaseGroupMbid = "rg-one-love"; studio.releaseType = "album";
+        studio.barcode = "111"; studio.label = "Virgin"; studio.country = "FR"; studio.year = "2009"; studio.track = "4";
+        com.opentagger.MusicBrainzClient.ReleaseTracklist tl = new com.opentagger.MusicBrainzClient.ReleaseTracklist(
+                "nrj-2010", "NRJ Hit Music Only 2010", "Various Artists", "Various Artists", "2010", "rg-nrj", true,
+                List.of(), "FR", "222", "Official", "Warner", "CAT1", "Latn", TaggingWorker.VARIOUS_ARTISTS_MBID,
+                "album;compilation", "2010", null);
+
+        CompilationClusterWorker.relinkToRelease(studio, tl, "NRJ Hit Music Only 2010", "nrj-2010");
+
+        assertEquals("NRJ Hit Music Only 2010", studio.album);
+        assertEquals("Various Artists", studio.albumArtist);
+        assertEquals(TaggingWorker.VARIOUS_ARTISTS_MBID, studio.albumArtistMbid);
+        assertEquals("nrj-2010", studio.releaseMbid);
+        assertEquals("rg-nrj", studio.releaseGroupMbid);
+        assertEquals("album;compilation", studio.releaseType);
+        assertEquals("222", studio.barcode);
+        assertEquals("Warner", studio.label);
+        assertEquals("2010", studio.year);
+        assertEquals("1", studio.isCompilation);
+        assertEquals("le morceau ne change pas", "rec", studio.recordingMbid);
+        assertEquals("David Guetta", studio.artist);
+    }
 }
