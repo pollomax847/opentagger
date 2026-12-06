@@ -88,6 +88,9 @@ public class DuplicateReserveTest {
                 "26. Une Jolie Fleur (Dans Une Peau D'Vache) (Mono).mp3", "Une jolie fleur (dans une peau d’ vache)"));
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("68. Tonton Nestor (Album Version).mp3", "Tonton Nestor"));
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("121. A L' Ombre Des Maris (Album Version).mp3", "À l’ombre des maris"));
+        assertTrue("« X - Stereo » n'est pas « Artiste - Titre »", AlbumCompletionWorker.fileNameAgreesWithTitle("217 Breakaway - Stereo.mp3", "Breakaway"));
+        assertFalse(AlbumCompletionWorker.fileNameAgreesWithTitle("12 Fix (feat. Ol' Dirty Bastard).mp3", "No Diggity"));
+        assertFalse(AlbumCompletionWorker.fileNameAgreesWithTitle("03 - Ruede Hagelstein - Emergency (Original Mix).mp3", "Girls Just Want to Have Fun"));
         assertFalse("trois mots sur quatre, pas deux sur trois",
                 AlbumCompletionWorker.fileNameAgreesWithTitle("Love Me Tender.mp3", "Love Me Do"));
         // Un nom sans titre ne contredit rien.

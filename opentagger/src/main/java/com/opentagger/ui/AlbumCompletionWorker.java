@@ -625,6 +625,15 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
         if (com.opentagger.MatchScorer.versionAgreement(raw, trackTitle) < 1) return false;
         String f = titleCore(raw), t = titleCore(trackTitle);
         if (f.isEmpty() || t.isEmpty() || isGenericTitle(f)) return true;
+        if (titleAgrees(f, t)) return true;
+        // filenameTitle() lit « X - Y » comme « Artiste - Titre » : « 217 Breakaway - Stereo » donnait « Stereo ». Le nom
+        // entier (sans numéro ni extension) est donc essayé aussi.
+        int dot = fileName.lastIndexOf('.');
+        String whole = titleCore((dot > 0 ? fileName.substring(0, dot) : fileName).replaceAll("^\\d{1,3}[\\s.\\-_]+", ""));
+        return !whole.isEmpty() && titleAgrees(whole, t);
+    }
+
+    private static boolean titleAgrees(String f, String t) {
         if (f.equals(t) || (" " + f + " ").contains(" " + t + " ") || (" " + t + " ").contains(" " + f + " ")) return true;
         return com.opentagger.TrackMatcher.titleSimilarity(f, t) >= 0.8 || wordsCovered(f, t);
     }
