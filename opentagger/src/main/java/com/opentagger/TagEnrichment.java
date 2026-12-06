@@ -599,7 +599,7 @@ public final class TagEnrichment {
     }
 
     private static String latinName(String name, String mbid, java.util.function.BiFunction<String, String, String> latinOf) {
-        if (mbid == null || mbid.isBlank() || !hasNonLatinChars(name) || severalArtists(name)) return null;
+        if (mbid == null || mbid.isBlank() || !mostlyNonLatin(name) || severalArtists(name)) return null;
         String latin;
         try { latin = latinOf.apply(mbid.trim(), name); } catch (RuntimeException e) { return null; }
         return latin == null || latin.isBlank() ? null : latin;
@@ -609,6 +609,15 @@ public final class TagEnrichment {
      *  son alias à la place de tout le crédit effacerait les autres — le nom reste tel quel. */
     private static final java.util.regex.Pattern SEVERAL_ARTISTS = java.util.regex.Pattern.compile(
             "(?i)\\s[&+x×хХ/]\\s|\\s(?:feat\\.?|ft\\.?|featuring|vs\\.?|with|and|et)\\s|[,、，＆&（(]|\\bcv\\.");
+
+    /** Plus de lettres non latines que latines : « 中森明菜 », « Th エクスプレス » oui ; « Axwell Λ Ingrosso » (le Λ fait partie
+     *  du nom — l'essai du 2026-12-06 l'aurait changé en « Angello & Ingrosso »), « DJ Блокnote », « 吴琳Lin » non. */
+    static boolean mostlyNonLatin(String name) {
+        if (!hasNonLatinChars(name)) return false;
+        long latin = name.codePoints().filter(cp -> Character.isLetter(cp) && (cp <= 0x024F || (cp >= 0x1E00 && cp <= 0x1EFF))).count();
+        long other = name.codePoints().filter(Character::isLetter).count() - latin;
+        return other > latin;
+    }
 
     static boolean severalArtists(String name) {
         return name != null && SEVERAL_ARTISTS.matcher(name).find();

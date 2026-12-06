@@ -77,6 +77,18 @@ public class ArtistTranslitTest {
         assertEquals(true, TagEnrichment.severalArtists("MEDUZA х Becky Hill х Goodboys"));   // х cyrillique
     }
 
+    @Test public void aMostlyLatinNameIsLeftAlone() {
+        TagInfo t = new TagInfo();
+        t.artist = "Axwell Λ Ingrosso"; t.artistMbid = "ai"; t.albumArtist = "Axwell Λ Ingrosso";
+        TagEnrichment.translateWith(t, (id, name) -> "Angello & Ingrosso");
+        assertEquals("Axwell Λ Ingrosso", t.artist);
+        assertEquals("Axwell Λ Ingrosso", t.albumArtist);
+        assertEquals(false, TagEnrichment.mostlyNonLatin("DJ Блокnote"));
+        assertEquals(false, TagEnrichment.mostlyNonLatin("吴琳Lin"));
+        assertEquals(true, TagEnrichment.mostlyNonLatin("Th エクスプレス"));
+        assertEquals(true, TagEnrichment.mostlyNonLatin("Океан Ельзи"));
+    }
+
     @Test public void anUnansweredLookupChangesNothing() {
         TagInfo t = new TagInfo();
         t.artist = "中森明菜"; t.artistMbid = "akina"; t.albumArtist = "中森明菜";
