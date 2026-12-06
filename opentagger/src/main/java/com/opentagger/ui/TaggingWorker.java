@@ -65,6 +65,9 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     // Format long dont les tags nomment UN morceau (voir tagsNameASong) : findTags() l'a fait vérifier à l'écoute au lieu de
     // garder ses tags ; processEntry() le laisse alors en place s'il n'est pas confirmé.
     private final ThreadLocal<Boolean> longSongRecheck = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    // Ce que Shazam a entendu quand il contredit À LA FOIS l'empreinte AcoustID gardée et le fichier (voir tryAcoustId) :
+    // processEntry() met alors le fichier en revue au lieu de l'identifier.
+    private final ThreadLocal<String> acoustIdDisputedBy = new ThreadLocal<>();
     private final DiscogsClient      discogs   = new DiscogsClient();
     private final LocalCorrector     corrector = new LocalCorrector();
     private final MetadataCache      cache     = new MetadataCache();
@@ -623,6 +626,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                                MetadataCache cache) {
         com.opentagger.SongRecClient.resetThrottled(); // drapeau par thread : jamais hérité du fichier précédent
         shazamHeard.remove();                            // idem pour la dernière écoute Shazam
+        acoustIdDisputedBy.remove();
         try {
             File fichier = entry.currentPath != null ? entry.currentPath.toFile() : entry.file;
             // Positionné ICI (avant tout log() de ce fichier, y compris le bloc transcodage
@@ -985,6 +989,15 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                     log("  SKIPPED " + entry.message);
                     return;
                 }
+            }
+
+            if (MetadataCache.SOURCE_ACOUSTID.equals(lastFindTagsSource.get()) && acoustIdDisputedBy.get() != null) {
+                skipForManualReview(entry, results, com.opentagger.model.SkipReason.LOW_SCORE,
+                        I18n.t("AcoustID (« %s – %s ») et Shazam (« %s ») entendent deux morceaux différents, aucun n'est celui du nom de fichier — à vérifier",
+                                best.artist, best.title, acoustIdDisputedBy.get()) + videoHintIfAny(fichier),
+                        I18n.t("  ⚠ AcoustID \"%s – %s\", Shazam \"%s\" et le nom du fichier ne s'accordent pas — SKIPPED, revue manuelle",
+                                best.artist, best.title, acoustIdDisputedBy.get()));
+                return;
             }
 
             // Empreinte AcoustID acceptée à confiance élevée (acoustIdResultPlausible() la laisse passer
@@ -3048,6 +3061,11 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                             r.get(0).artist, r.get(0).title, sr.artist, sr.title));
                     return null;
                 }
+                // Shazam entend un TROISIÈME morceau : ni celui d'AcoustID, ni celui du fichier. Gardé jusqu'ici, AcoustID
+                // l'emportait à 100 — vu les 2026-12-05/06 sur 12 fichiers, presque tous faux (« Mood II Swing – Closer »
+                // devenu « Mighty Dub Katz – Just Another Groove », un module de relaxation de Jeffrey Jey Bartle devenu
+                // « Quantic & Alice Russell – Magdalena »). Trois avis différents : à vérifier (processEntry).
+                if (sr != null && disputes(sr, r.get(0))) acoustIdDisputedBy.set(sr.artist + " – " + sr.title);
             }
         }
         lastFindTagsSource.set(MetadataCache.SOURCE_ACOUSTID);
@@ -3322,6 +3340,13 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     /** Vrai si le candidat n'a AUCUN rapport avec l'entrée (nom de fichier et tags) : artiste de
      *  référence ET titre de référence disponibles (non génériques), et tous deux très éloignés du
      *  candidat. Sans référence exploitable des deux côtés → faux (rien ne permet de contredire). */
+    /** Shazam a-t-il entendu un autre morceau que le résultat AcoustID (artiste ET titre sans rapport) ? */
+    static boolean disputes(TagInfo heard, TagInfo acoustIdResult) {
+        if (heard.artist.isBlank() || heard.title.isBlank()) return false;
+        return com.opentagger.AudioTagAudit.artistSimilarity(heard.artist, acoustIdResult.artist) < 0.6
+            && com.opentagger.AudioTagAudit.titleSimilarity(heard.title, acoustIdResult.title) < 0.6;
+    }
+
     static boolean contradictsInput(String fnArtist, String fnTitle, String tagArtist, String tagTitle,
                                     String candArtist, String candTitle) {
         java.util.List<String> artists = new java.util.ArrayList<>();
