@@ -2436,6 +2436,18 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // détail de chaque étape, inchangé — seul l'ORDRE d'appel change ici.
         if (forceReidentify) {
             List<TagInfo> sr = trySongRec(fichier, existingTags, mb, lastFm, cache);
+            // Shazam seul, que ni MusicBrainz ni le fichier ne confirment (85, à vérifier) : avant, la cascade s'arrêtait là et le
+            // fichier finissait « score trop bas » sans que l'empreinte AcoustID soit seulement essayée. Vu le 2026-12-06 :
+            // « Wamdue Project – King of My Castle » entendu « Chris Brann – King of My Castle (Roy Malone's King Mix) » — Chris
+            // Brann EST Wamdue Project. L'empreinte (≥ 0,9, mêmes garde-fous qu'ailleurs) passe maintenant avant ce repli.
+            if (sr != null && !sr.isEmpty() && sr.get(0).score < Config.get().minScoreAuto()
+                    && MetadataCache.SOURCE_SONGREC.equals(lastFindTagsSource.get())) {
+                log(I18n.t("  Shazam seul non confirmé → empreinte AcoustID essayée aussi"));
+                List<TagInfo> ai = tryAcoustId(fichier, existingTags, acoustId, forceReidentify);
+                if (ai != null) return ai;
+                lastFindTagsSource.set(MetadataCache.SOURCE_SONGREC);
+                return sr;
+            }
             if (sr != null) return sr;
         } else {
             List<TagInfo> ai = tryAcoustId(fichier, existingTags, acoustId, forceReidentify);
