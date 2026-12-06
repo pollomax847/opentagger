@@ -43,7 +43,48 @@ import java.util.function.Consumer;
 public class CompilationClusterWorker extends SwingWorker<List<CompilationClusterWorker.CompilationMatch>, String> {
 
     /** Une correspondance trouvée, pas encore appliquée — voir {@link CompilationMatchDialog}. */
-    public record CompilationMatch(FileEntry entry, TagInfo updated, String matchedTitle) {}
+    public record CompilationMatch(FileEntry entry, TagInfo updated, String matchedTitle, TagInfo base) {
+        /** Le fichier n'a pas changé depuis la recherche (ni ré-identifié, ni complété, ni réenregistré) : la
+         *  correspondance peut être appliquée. La revue peut avoir lieu des heures après la recherche. */
+        public boolean stillCurrent() {
+            return entry.result == base && entry.status == FileEntry.Status.TAGGED;
+        }
+    }
+
+    // ── Passages limités (2026-12-06) ────────────────────────────────────────────────────────────────
+    // Déclenchée automatiquement pendant le taguage, la recherche ne vérifie que les fichiers tagués pas encore vus
+    // pendant cette session (CHECKED), dans la limite d'une durée (budgetMs), en commençant par ceux qui ressemblent
+    // à des pistes de compilation. Chaque fichier coûte une ou deux requêtes MusicBrainz (1,1 s chacune, partagées
+    // avec le taguage) : un passage complet sur toute la bibliothèque prendrait des jours.
+    static final java.util.Set<String> CHECKED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private long budgetMs = 0;
+    private boolean lastCheckFailed;   // passe séquentielle : un seul fichier vérifié à la fois
+
+    /** Passage limité à {@code minutes} ; sans appel (menu), tous les fichiers tagués sont vérifiés. */
+    public CompilationClusterWorker slot(int minutes) {
+        this.budgetMs = Math.max(0, minutes) * 60_000L;
+        return this;
+    }
+
+    static String checkKey(FileEntry e) {
+        java.nio.file.Path p = e.currentPath != null ? e.currentPath : e.file.toPath();
+        return p + "|" + e.result.recordingMbid + "|" + e.result.album + "|" + e.result.releaseMbid;
+    }
+
+    /** Ressemble à une piste de compilation : artiste d'album « Various Artists », case compilation, ou album / dossier
+     *  qui porte un des noms de série des Réglages. */
+    static boolean looksLikeCompilationTrack(FileEntry e, String[] seriesNames) {
+        TagInfo r = e.result;
+        if (isVariousArtists(r.albumArtist) || "1".equals(r.isCompilation)) return true;
+        java.nio.file.Path p = e.currentPath != null ? e.currentPath : e.file.toPath();
+        String where = ((r.album == null ? "" : r.album) + " / " + (p.getParent() == null ? "" : p.getParent().getFileName()))
+                .toLowerCase(Locale.ROOT);
+        for (String series : seriesNames) {
+            String s = series.trim().toLowerCase(Locale.ROOT);
+            if (s.length() >= 3 && where.contains(s)) return true;
+        }
+        return false;
+    }
 
     private final FileTableModel   tableModel;
     private final Consumer<String> statusCallback;
@@ -85,10 +126,22 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
         MetadataCache cache = new MetadataCache();
         try {
             List<FileEntry> candidates = new ArrayList<>();
+            int alreadyChecked = 0;
             for (FileEntry entry : tableModel.allEntries()) {
                 if (entry.status == FileEntry.Status.TAGGED && entry.result != null
-                        && !entry.result.recordingMbid.isBlank()) candidates.add(entry);
+                        && !entry.result.recordingMbid.isBlank()) {
+                    if (budgetMs > 0 && CHECKED.contains(checkKey(entry))) { alreadyChecked++; continue; }
+                    candidates.add(entry);
+                }
             }
+            if (budgetMs > 0) {
+                // Pistes qui ressemblent à des pistes de compilation d'abord (tri stable : l'ordre du tableau sinon).
+                List<FileEntry> first = new ArrayList<>(), rest = new ArrayList<>();
+                for (FileEntry e : candidates) (looksLikeCompilationTrack(e, seriesNames) ? first : rest).add(e);
+                candidates = new ArrayList<>(first);
+                candidates.addAll(rest);
+            }
+            long deadline = budgetMs > 0 ? System.currentTimeMillis() + budgetMs : 0;
             int total = candidates.size();
             int done  = 0;
             // Comptage manquant jusqu'à ce correctif — le résultat final ("N correspondance(s)
@@ -98,11 +151,19 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
             // taguage.auto_save_enabled + le scan marquant directement les fichiers déjà tagués
             // (sans passer par le pipeline d'identification visible) pouvaient produire un très
             // grand bassin de candidats sans que rien ne le signale.
-            if (logLine != null) logLine.accept(I18n.t("  %d fichier(s) tagué(s) à vérifier", total));
+            if (logLine != null) logLine.accept(I18n.t("  %d fichier(s) tagué(s) à vérifier", total)
+                    + (budgetMs > 0 ? I18n.t(" (%d déjà vérifié(s) pendant cette session, passage de %d min)", alreadyChecked, budgetMs / 60_000) : ""));
             for (FileEntry entry : candidates) {
                 if (isCancelled()) break;
+                if (deadline > 0 && System.currentTimeMillis() > deadline) {
+                    if (logLine != null) logLine.accept(I18n.t("  temps du passage écoulé : %d vérifié(s), %d au prochain passage", done, total - done));
+                    break;
+                }
+                String key = checkKey(entry);
+                lastCheckFailed = false;
                 CompilationMatch match = checkEntry(entry, seriesNames, cache, new MusicBrainzClient());
                 if (match != null) matches.add(match);
+                if (!lastCheckFailed) CHECKED.add(key);
                 done++;
                 if (onProgress != null) onProgress.accept(done, total);
             }
@@ -174,8 +235,9 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
                     : I18n.t("  trouvé : %s → %s", entry.filename(), match.releaseTitle());
             publish(foundMsg);
             if (logLine != null) logLine.accept(foundMsg);
-            return new CompilationMatch(entry, updated, match.releaseTitle());
+            return new CompilationMatch(entry, updated, match.releaseTitle(), entry.result);
         } catch (Exception e) {
+            lastCheckFailed = true;   // pas marqué « vérifié » : retenté au passage suivant
             String errMsg = I18n.t("  compilation erreur (%s) : %s", entry.filename(), e.getMessage());
             publish(errMsg);
             if (logLine != null) logLine.accept(errMsg);

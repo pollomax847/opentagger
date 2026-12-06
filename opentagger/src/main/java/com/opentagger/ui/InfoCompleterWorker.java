@@ -182,7 +182,8 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
         // COPIE de entry.result, jamais modifiée sur place : un Enregistrement peut tourner en même
         // temps (voir WorkerHub.conflictsWith, SAVE ∥ INFO_COMPLETER) et lire ce même TagInfo —
         // le résultat complété n'est publié qu'en fin de traitement, sur l'EDT (étape 8).
-        TagInfo ti = entry.result != null ? entry.result.copy() : readTagsFromFile(fichier);
+        final TagInfo base = entry.result;   // ce qui a été complété : publié seulement si rien d'autre ne l'a remplacé entre-temps
+        TagInfo ti = base != null ? base.copy() : readTagsFromFile(fichier);
         if (ti == null || (ti.artist.isBlank() && ti.title.isBlank())) {
             log(I18n.t("  ignoré (artiste+titre vides)"));
             return;
@@ -416,7 +417,14 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
             // Muter entry SUR l'EDT, pas ici : ce FileEntry est aussi lu par le TableRowSorter
             // en direct depuis l'EDT, et une mutation concurrente pendant un tri casse le
             // contrat de Comparator (déjà vu 697× en 3 jours dans TaggingWorker — même défaut).
+            // Résultat remplacé pendant la complétion (complétion d'album qui réaffecte la piste, ré-identification,
+            // enregistrement — voir WorkerHub.conflictsWith) : la copie complétée est périmée, on ne l'écrit pas par-dessus.
             SwingUtilities.invokeLater(() -> {
+                if (entry.result != base) {
+                    System.out.println("[OT] Passe complète : " + entry.filename()
+                            + " modifié entre-temps par une autre tâche — complétion non appliquée (refaite à la prochaine passe).");
+                    return;
+                }
                 entry.result  = finalTi;
                 entry.status  = FileEntry.Status.IDENTIFIED;
                 entry.message = "";

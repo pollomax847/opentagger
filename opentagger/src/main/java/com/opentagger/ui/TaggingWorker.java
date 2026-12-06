@@ -4112,10 +4112,11 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     /**
      * Compilation restaurée : TOUT le contexte album redevient celui du fichier (comme « morceau seul »). Avant, seuls
      * l'album et l'artiste album étaient remis : la parution, son groupe, l'artiste album (identifiant), le n° de piste et
-     * de disque restaient ceux du single ou de l'album trouvé — « 08 - Soprano » de « M6 Hits été 2021 » gardait
-     * l'identifiant de parution et la piste 1 de l'album de Soprano. Chaque piste d'une compilation pointait ainsi vers une
-     * parution différente (Navidrome et Lidarr regroupent par cet identifiant : la compilation s'éparpillait) et prenait le
-     * n° de piste d'un autre disque.
+     * de disque restaient ceux du single ou de l'album trouvé — « 09 - Chimène Badi - Non, je ne regrette rien » de
+     * « 40 Tubes 2023 » sortait « Tubes 2023 » / « Various Artists », mais piste 1/12, avec l'identifiant de parution d'un
+     * album de 12 titres et l'identifiant d'artiste album de la chanteuse. Chaque piste d'une compilation pointait ainsi vers
+     * une parution différente (Navidrome et Lidarr regroupent par cet identifiant : la compilation s'éparpillait) et prenait
+     * le n° de piste d'un autre disque.
      */
     static void restoreCompilationAlbum(TagInfo best, TagInfo current, String album, String albumArtist) {
         keepAlbumOfFile(best, current);

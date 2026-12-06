@@ -193,6 +193,12 @@ public final class WorkerHub {
         for (TaskHandle h : new ArrayList<>(active.values())) h.cancel();
     }
 
+    private static boolean either(TaskKind a, TaskKind b, TaskKind x, TaskKind y) {
+        return (a == x && b == y) || (a == y && b == x);
+    }
+
+    static boolean conflictsWithForTests(TaskKind a, TaskKind b) { return conflictsWith(a, b); }
+
     private static boolean conflictsWith(TaskKind a, TaskKind b) {
         if (a == b) return true;
         // Annuler pendant un enregistrement (ou l'inverse) : les deux réécrivent les mêmes fichiers.
@@ -211,6 +217,20 @@ public final class WorkerHub {
         // le 2026-07-28 après un retour utilisateur ("ça bloque le taguage pour rien").
         if ((a == TaskKind.TAGGING && b == TaskKind.COMPILATION_CLUSTER)
                 || (a == TaskKind.COMPILATION_CLUSTER && b == TaskKind.TAGGING)) return false;
+        // Même raison, étendue le 2026-12-06 à la Passe complète, à l'Enregistrement et à la complétion d'album : la
+        // recherche ne fait que LIRE des fichiers TAGUÉS. La Passe complète, qui tourne sans fin sur une grosse
+        // bibliothèque, l'empêchait de jamais démarrer (0 passe en 19 h). Une correspondance devenue périmée entre la
+        // recherche et la revue n'est pas appliquée (CompilationMatchDialog vérifie que le fichier n'a pas changé).
+        if (either(a, b, TaskKind.COMPILATION_CLUSTER, TaskKind.INFO_COMPLETER)
+                || either(a, b, TaskKind.COMPILATION_CLUSTER, TaskKind.SAVE)
+                || either(a, b, TaskKind.COMPILATION_CLUSTER, TaskKind.ALBUM_COMPLETION)) return false;
+        // Complétion d'album ∥ Passe complète (2026-12-06) : l'une identifie des fichiers NON identifiés (SKIPPED/
+        // PENDING), l'autre complète un instantané de fichiers déjà identifiés — seul recouvrement, une copie en double
+        // réaffectée à un autre album, couvert par InfoCompleterWorker qui n'écrit pas sa complétion par-dessus un
+        // résultat remplacé entre-temps. Sans ça, la complétion d'album ne passait jamais : elle attendait la fin d'une
+        // Passe complète qui ne finit pas. Le taguage, lui, reste exclu (mêmes fichiers PENDING des deux côtés) : la
+        // complétion d'album prend un créneau entre deux lots (MainFrame.onTaggingDone).
+        if (either(a, b, TaskKind.ALBUM_COMPLETION, TaskKind.INFO_COMPLETER)) return false;
         // INFO_COMPLETER (InfoCompleterWorker, "▶ COMPLÉTER") : ne cible QUE les fichiers déjà
         // status==TAGGED||IDENTIFIED (autoCompleteIncomplete(), snapshot figé passé au constructeur,
         // jamais de relecture live de tableModel) — disjoint par construction de la cible de Tagger

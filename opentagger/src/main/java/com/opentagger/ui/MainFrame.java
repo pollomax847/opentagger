@@ -5128,7 +5128,9 @@ public class MainFrame extends JFrame {
             btnTagAll.setEnabled(true);
             if (Config.get().postTagCompletion() != Config.PostTagCompletion.NONE) {
                 setStatus(I18n.t("Aucun nouveau fichier à taguer — recherche des fichiers incomplets…"));
+                if (Config.get().postTagCompletion() == Config.PostTagCompletion.FIELDS_AND_ALBUMS) albumCompletionSlotIfDue();
                 autoCompleteIncomplete(() -> setStatus(I18n.t("Complétion terminée.")));
+                compilationSearchIfDue();
             } else {
                 setStatus(I18n.t("Aucun fichier à taguer (tous déjà tagués — utilisez « Forcer le re-taguage » pour les re-traiter)."));
             }
@@ -5474,6 +5476,17 @@ public class MainFrame extends JFrame {
         // IDENTIFIED ; Transcodage/regroupements déplacent/réécrivent des fichiers en cours
         // d'enregistrement).
         List<String> blockers = WorkerHub.get().blockerLabels(WorkerHub.TaskKind.SAVE);
+        // Seul obstacle : un créneau AUTOMATIQUE de complétion d'album (2026-12-06) — l'enregistrement demandé passe avant,
+        // le créneau est interrompu et reprendra au suivant (AlbumCompletionWorker.CHECKED garde ce qui a été vérifié).
+        Optional<WorkerHub.TaskHandle> albumSlot = WorkerHub.get().current(WorkerHub.TaskKind.ALBUM_COMPLETION);
+        if (albumSlotIsAutomatic && albumSlot.isPresent() && blockers.size() == 1) {
+            System.out.println("[OT] Enregistrer : créneau de complétion d'album interrompu (repris au prochain créneau).");
+            albumSlot.get().cancel();
+            javax.swing.Timer retry = new javax.swing.Timer(1500, ev -> saveAll());
+            retry.setRepeats(false);
+            retry.start();
+            return;
+        }
         if (!blockers.isEmpty()) {
             // Trace stdout — même angle mort que Headphones/Compilations (2026-08-31) : ce blocage
             // ne laissait jamais aucune trace en dehors de la barre de statut GUI. Repéré en direct
@@ -5602,7 +5615,14 @@ public class MainFrame extends JFrame {
                         else runPostTagCommand();
                     };
                     if (chkAutoGroupCompilations.isSelected()) {
-                        groupByCompilations(true, afterCompilationGrouping);
+                        groupByCompilations(true, () -> {
+                            afterCompilationGrouping.run();
+                            // Enregistrement lancé à la main (aperçu avant enregistrement) : l'utilisateur est là, la revue
+                            // s'ouvre tout de suite. Avant, elle attendait la « fin de chaîne », qui n'arrive jamais tant qu'un
+                            // scan tourne (MyBook) : les correspondances trouvées n'étaient jamais montrées.
+                            if (Config.get().previewBeforeSave())
+                                SwingUtilities.invokeLater(this::flushPendingCompilationMatches);
+                        });
                     } else {
                         afterCompilationGrouping.run();
                     }
@@ -6757,10 +6777,15 @@ public class MainFrame extends JFrame {
         // IllegalStateException (déjà vu en pratique : "Passe complète" ne se lançait jamais après
         // un taguage, sans aucun message). Différer d'un tour d'EDT laisse ce firePropertyChange se
         // terminer (tous les listeners, dont celui de WorkerHub) avant de retenter.
-        if (autoIncomplete) {
-            SwingUtilities.invokeLater(() -> autoCompleteIncomplete(autoAlbums ? this::completeAlbums : () -> {}));
-        } else if (autoAlbums) {
-            SwingUtilities.invokeLater(this::completeAlbums);
+        // Complétion d'album : plus enchaînée APRÈS la Passe complète (2026-12-06) — celle-ci ne finit jamais sur une grosse
+        // bibliothèque, la complétion d'album n'avait donc jamais lieu (0 passe en 19 h). Elle prend maintenant un créneau
+        // limité ici, entre deux lots (le lot suivant attend sa fin, voir scheduleAutoTaggingFollowUp), en parallèle de la
+        // Passe complète (compatibles, voir WorkerHub.conflictsWith). Même chose pour la recherche de compilations.
+        if (autoIncomplete || autoAlbums) {
+            SwingUtilities.invokeLater(() -> {
+                if (autoAlbums) albumCompletionSlotIfDue();
+                if (autoIncomplete) autoCompleteIncomplete(() -> {});
+            });
         } else if (chkAutoReidentifyUnmatched != null && chkAutoReidentifyUnmatched.isSelected()) {
             // else if (pas juste if) : évite de soumettre TAGGING (ce déclenchement) en même temps
             // qu'ALBUM_COMPLETION/ALBUM_CLUSTER ci-dessus au même tour d'EDT — les deux sont dans
@@ -6784,6 +6809,44 @@ public class MainFrame extends JFrame {
         // disque. Ici, systématiquement après un "Tout tagger" (manuel ou auto-relancé), on
         // s'assure qu'une chaîne de surveillance d'Enregistrer tourne aussi.
         if (!autoSaveWatchPending) scheduleAutoSaveFollowUp();
+        SwingUtilities.invokeLater(this::compilationSearchIfDue);
+    }
+
+    private long lastAlbumSlotMs = 0;
+    private long lastCompilationSearchMs = 0;
+    private boolean albumSlotIsAutomatic = false;   // la complétion d'album en cours est un créneau automatique
+
+    /** Créneau de complétion d'album entre deux lots de taguage : au plus un toutes les completion.albums.every_minutes
+     *  (30), d'au plus completion.albums.slot_minutes (10) — la passe reprend au créneau suivant là où elle s'est arrêtée
+     *  (AlbumCompletionWorker.CHECKED). */
+    private void albumCompletionSlotIfDue() {
+        int every = Config.get().num("completion.albums.every_minutes", 30);
+        int slot  = Config.get().num("completion.albums.slot_minutes", 10);
+        if (slot <= 0) return;
+        long now = System.currentTimeMillis();
+        if (lastAlbumSlotMs > 0 && now - lastAlbumSlotMs < every * 60_000L) return;
+        if (WorkerHub.get().current(WorkerHub.TaskKind.ALBUM_COMPLETION).isPresent()) return;
+        List<String> blockers = WorkerHub.get().blockerLabels(WorkerHub.TaskKind.ALBUM_COMPLETION);
+        if (!blockers.isEmpty()) {
+            System.out.println("[OT] Complétion des albums : créneau reporté (encore en cours : " + String.join(", ", blockers) + ")");
+            return;
+        }
+        lastAlbumSlotMs = now;
+        System.out.println("[OT] Complétion des albums : créneau de " + slot + " min entre deux lots de taguage.");
+        completeAlbums(slot);
+    }
+
+    /** Recherche de compilations automatique pendant le taguage : au plus une toutes les compilation.auto_every_minutes
+     *  (60), d'au plus compilation.slot_minutes (20), sur les fichiers tagués pas encore vérifiés pendant cette session.
+     *  Les correspondances s'accumulent ; la fenêtre de revue s'ouvre après le prochain « Enregistrer tout ». */
+    private void compilationSearchIfDue() {
+        if (chkAutoGroupCompilations == null || !chkAutoGroupCompilations.isSelected()) return;
+        int every = Config.get().num("compilation.auto_every_minutes", 60);
+        long now = System.currentTimeMillis();
+        if (lastCompilationSearchMs > 0 && now - lastCompilationSearchMs < every * 60_000L) return;
+        if (WorkerHub.get().current(WorkerHub.TaskKind.COMPILATION_CLUSTER).isPresent()) return;
+        lastCompilationSearchMs = now;
+        groupByCompilations(true, () -> {});
     }
 
     /**
@@ -7214,7 +7277,10 @@ public class MainFrame extends JFrame {
 
     // ── Compléter les albums ──────────────────────────────────────────────────
 
-    private void completeAlbums() {
+    private void completeAlbums() { completeAlbums(0); }
+
+    /** slotMinutes : 0 = jusqu'au bout (menu) ; sinon créneau automatique limité (voir albumCompletionSlotIfDue). */
+    private void completeAlbums(int slotMinutes) {
         Optional<WorkerHub.TaskHandle> running = WorkerHub.get().current(WorkerHub.TaskKind.ALBUM_COMPLETION);
         if (running.isPresent()) {
             running.get().cancel();
@@ -7246,7 +7312,8 @@ public class MainFrame extends JFrame {
                 bar.setValue(done);
                 bar.setString(done + " / " + total + etaText(done, total));
             })
-        );
+        ).slot(slotMinutes);
+        albumSlotIsAutomatic = slotMinutes > 0;
         WorkerHub.get().submit(WorkerHub.TaskKind.ALBUM_COMPLETION,
                 I18n.t("Complétion des albums"), w, w::stopNow);
     }
@@ -7342,6 +7409,13 @@ public class MainFrame extends JFrame {
     private void groupByCompilations(boolean deferDialog, Runnable onDone) {
         Optional<WorkerHub.TaskHandle> running = WorkerHub.get().current(WorkerHub.TaskKind.COMPILATION_CLUSTER);
         if (running.isPresent()) {
+            if (deferDialog) {
+                // Déclenchement automatique pendant une recherche déjà en cours : on la laisse finir. Avant, l'appel
+                // l'ANNULAIT (bascule du menu) — une recherche lancée après un enregistrement tuait celle en cours.
+                System.out.println("[OT] Compilations : recherche déjà en cours — pas relancée.");
+                onDone.run();
+                return;
+            }
             running.get().cancel();
             setStatus(I18n.t("Groupement par compilations annulé."));
             onDone.run();
@@ -7381,8 +7455,18 @@ public class MainFrame extends JFrame {
             tableModel,
             this::setStatus,
             s -> { System.out.println("[OT] Compilations : " + s); appendLogLine(s, FileEntry.Status.IDENTIFIED, null); },
-            matches -> SwingUtilities.invokeLater(() -> {
+            found -> SwingUtilities.invokeLater(() -> {
                 endProgress(ProgressSlot.COMPILATION_CLUSTER);
+                // Lancement depuis le menu : les correspondances accumulées par les recherches automatiques et pas encore
+                // revues sont montrées dans la même fenêtre.
+                List<CompilationClusterWorker.CompilationMatch> matches = new ArrayList<>(found);
+                if (!deferDialog && !pendingCompilationMatches.isEmpty()) {
+                    java.util.Set<FileEntry> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                    for (CompilationClusterWorker.CompilationMatch m : found) seen.add(m.entry());
+                    for (CompilationClusterWorker.CompilationMatch m : pendingCompilationMatches)
+                        if (seen.add(m.entry())) matches.add(m);
+                    pendingCompilationMatches.clear();
+                }
                 if (matches.isEmpty()) {
                     System.out.println("[OT] Compilations : terminé, aucune correspondance trouvée.");
                     setStatus(I18n.t("Aucune correspondance de compilation trouvée."));
@@ -7421,6 +7505,8 @@ public class MainFrame extends JFrame {
                 bar.setString(done + " / " + total + etaText(done, total));
             })
         );
+        // Recherche automatique : durée limitée, reprise au passage suivant (fichiers déjà vérifiés de la session sautés).
+        if (deferDialog) w.slot(Config.get().num("compilation.slot_minutes", 20));
         // Cette migration comble au passage le seul vrai trou de comportement qui existait ici :
         // stopAll()/confirmQuit() ignoraient cette passe jusqu'ici — voir WorkerHub, LIBRARY_WRITE.
         WorkerHub.get().submit(WorkerHub.TaskKind.COMPILATION_CLUSTER,

@@ -73,6 +73,25 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
 
     private final AtomicInteger matched  = new AtomicInteger();
     private final AtomicInteger releases = new AtomicInteger();
+    private final AtomicInteger deferred = new AtomicInteger();
+
+    // ── Créneaux (2026-12-06) ─────────────────────────────────────────────────────────────────────────
+    // Lancée automatiquement entre deux lots de taguage (MainFrame.onTaggingDone), la complétion ne doit pas
+    // arrêter le taguage des heures : chaque créneau a une durée (budgetMs) et reprend là où le précédent
+    // s'est arrêté. Mémoire de session : parution → {nombre d'ancres au moment de la vérification, quand}.
+    // Une parution dont le nombre d'ancres a changé, ou jamais vérifiée, passe avant les autres.
+    static final Map<String, long[]> CHECKED = new ConcurrentHashMap<>();
+    /** Source d'identification des fichiers TAGUÉS (une requête SQLite par fichier) : lue une fois par session. */
+    private static final Map<String, String> SOURCE_BY_PATH = new ConcurrentHashMap<>();
+    private static volatile int lastCandidateCount = -1;
+    private long budgetMs = 0;              // 0 : pas de limite (lancement depuis le menu)
+    private volatile long deadline = 0;
+
+    /** Créneau limité à {@code minutes} (lancement automatique) ; sans appel, la passe va jusqu'au bout. */
+    public AlbumCompletionWorker slot(int minutes) {
+        this.budgetMs = Math.max(0, minutes) * 60_000L;
+        return this;
+    }
     private final Map<String, String> aliasCache = new ConcurrentHashMap<>();
 
     // Champ plutôt que variable locale de doInBackground() — même raison que TaggingWorker.pool
@@ -146,7 +165,12 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
                     String source;
                     if (e.status == FileEntry.Status.TAGGED) {
                         String path = (e.currentPath != null ? e.currentPath : e.file.toPath()).toString();
-                        source = cacheForSrc.getFileTaggingSource(path);
+                        source = e.result != null && !e.result.identificationSource.isBlank()
+                                ? e.result.identificationSource
+                                : SOURCE_BY_PATH.computeIfAbsent(path, k -> {
+                                    String v = cacheForSrc.getFileTaggingSource(k);
+                                    return v == null ? "" : v;
+                                });
                     } else {
                         source = e.result != null ? e.result.identificationSource : null;
                     }
@@ -163,6 +187,10 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
                         copiesByKey.computeIfAbsent(rMbid + "|" + recMbid, k -> new ArrayList<>()).add(e);
                     }
                 } else if (e.status == FileEntry.Status.SKIPPED || e.status == FileEntry.Status.PENDING) {
+                    // Pas un fichier en ré-identification forcée : il est dans la file justement parce que ses tags
+                    // (titre compris) sont douteux, et l'écoute va trancher. Pas un fichier dont le scan n'a pas
+                    // encore lu les tags.
+                    if (e.forceReidentify || e.awaitingScan) continue;
                     candidates.add(e);
                 }
             }
@@ -191,9 +219,42 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             return null;
         }
 
-        totalReleases = releaseGroups.size();
+        // Ordre de passage : parutions jamais vérifiées (ou dont les ancres ont changé) d'abord, et parmi elles celles
+        // rangées dans un dossier qui contient aussi des fichiers non identifiés (le cas le plus fréquent d'une piste
+        // retrouvable) ; puis les autres, la plus anciennement vérifiée d'abord.
+        Set<java.nio.file.Path> candidateDirs = new HashSet<>();
+        for (FileEntry e : candidates) {
+            java.nio.file.Path p = (e.currentPath != null ? e.currentPath : e.file.toPath()).getParent();
+            if (p != null) candidateDirs.add(p);
+        }
+        Map<String, Set<java.nio.file.Path>> dirsOf = new HashMap<>();
+        for (Map.Entry<String, Map<String, FileEntry>> g : releaseGroups.entrySet()) {
+            Set<java.nio.file.Path> dirs = new HashSet<>();
+            for (FileEntry a : g.getValue().values()) {
+                java.nio.file.Path p = (a.currentPath != null ? a.currentPath : a.file.toPath()).getParent();
+                if (p != null) dirs.add(p);
+            }
+            dirsOf.put(g.getKey(), dirs);
+        }
+        Map<String, Integer> anchors = new HashMap<>();
+        Map<String, Boolean> besideCandidates = new HashMap<>();
+        for (Map.Entry<String, Map<String, FileEntry>> g : releaseGroups.entrySet()) {
+            anchors.put(g.getKey(), g.getValue().size());
+            besideCandidates.put(g.getKey(), !java.util.Collections.disjoint(dirsOf.get(g.getKey()), candidateDirs));
+        }
+        List<String> order = releaseOrder(anchors, besideCandidates, CHECKED);
+        long due = order.stream().filter(r -> isDue(r, anchors.get(r), CHECKED)).count();
+        if (budgetMs > 0 && due == 0 && candidates.size() == lastCandidateCount) {
+            publish(I18n.t("Complétion des albums : rien de nouveau depuis le dernier créneau (%d album(s) déjà vérifié(s), %d fichier(s) non identifié(s))",
+                    releaseGroups.size(), candidates.size()));
+            return null;
+        }
+        lastCandidateCount = candidates.size();
+
+        totalReleases = order.size();
         publish(I18n.t("Analyse de %d album(s) — %d fichier(s) à récupérer possible(s), %d doublon(s) en réserve…",
-                releaseGroups.size(), candidates.size(), surplus.values().stream().mapToInt(List::size).sum()));
+                releaseGroups.size(), candidates.size(), surplus.values().stream().mapToInt(List::size).sum())
+                + (budgetMs > 0 ? I18n.t(" (créneau de %d min, %d album(s) pas encore vérifié(s))", budgetMs / 60_000, due) : ""));
 
         // Index titre normalisé → FileEntry pour les candidats. Partagé entre toutes les tâches
         // parallèles ci-dessous — accès protégé par synchronized (voir processRelease).
@@ -215,7 +276,9 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
         for (FileEntry e : candidates) {
             if (isCancelled()) break;
             java.nio.file.Path p = e.currentPath != null ? e.currentPath : e.file.toPath();
-            if (!java.nio.file.Files.exists(p)) continue; // fichier introuvable, ignorer
+            // Plus de Files.exists() ici : un stat par fichier non identifié (des dizaines de milliers, 0,3 à 0,5 s
+            // chacun sur MyBook quand le disque est chargé) prenait plus que tout le créneau. Vérifié seulement pour le
+            // fichier retenu (processRelease).
             String t = (e.current != null && e.current.title != null) ? e.current.title.trim() : "";
             if (t.isBlank()) t = filenameTitle(p.getFileName().toString());
             String key = normalize(t);
@@ -233,10 +296,10 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             pool = Executors.newFixedThreadPool(threads);
             List<Future<?>> futures = new ArrayList<>();
 
-            for (Map.Entry<String, Map<String, FileEntry>> group : releaseGroups.entrySet()) {
+            deadline = budgetMs > 0 ? System.currentTimeMillis() + budgetMs : 0;
+            for (String relMbid : order) {
                 if (isCancelled()) break;
-                String relMbid = group.getKey();
-                Map<String, FileEntry> found = group.getValue();
+                Map<String, FileEntry> found = releaseGroups.get(relMbid);
                 futures.add(pool.submit(() -> processRelease(
                         relMbid, found, cache, candidateIndex, surplus, new MusicBrainzClient(), new LastFmClient())));
             }
@@ -253,7 +316,25 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
         } finally {
             cache.close();
         }
+        publish(I18n.t("Complétion des albums : %d album(s) vérifié(s), %d piste(s) retrouvée(s)", releases.get(), matched.get())
+                + (deferred.get() > 0 ? I18n.t(" — créneau écoulé, %d album(s) au prochain créneau", deferred.get()) : ""));
         return null;
+    }
+
+    /** Parution à vérifier en priorité : jamais vérifiée pendant cette session, ou son nombre d'ancres a changé. */
+    static boolean isDue(String release, Integer anchorCount, Map<String, long[]> checked) {
+        long[] c = checked.get(release);
+        return c == null || anchorCount == null || c[0] != anchorCount;
+    }
+
+    /** Ordre de passage des parutions (voir doInBackground). */
+    static List<String> releaseOrder(Map<String, Integer> anchors, Map<String, Boolean> besideCandidates, Map<String, long[]> checked) {
+        List<String> out = new ArrayList<>(anchors.keySet());
+        out.sort(Comparator
+                .comparing((String r) -> !isDue(r, anchors.get(r), checked))
+                .thenComparing(r -> !Boolean.TRUE.equals(besideCandidates.get(r)))
+                .thenComparingLong(r -> { long[] c = checked.get(r); return c == null ? 0L : c[1]; }));
+        return out;
     }
 
     /** Traite une release entière : tracklist + toutes ses pistes manquantes. Appelé en parallèle,
@@ -263,9 +344,11 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
                                  Map<String, List<SurplusCopy>> surplus,
                                  MusicBrainzClient mb, LastFmClient lastFm) {
         if (isCancelled()) return;
+        if (deadline > 0 && System.currentTimeMillis() > deadline) { deferred.incrementAndGet(); return; }
 
         ReleaseTracklist tl = fetchTracklist(cache, relMbid, mb);
         if (tl == null) return;
+        CHECKED.put(relMbid, new long[] { found.size(), System.currentTimeMillis() });
         int done = releases.incrementAndGet();
         if (onProgress != null) onProgress.accept(done, totalReleases);
 
@@ -313,6 +396,11 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
                 for (List<FileEntry> bucket : candidateIndex.values()) {
                     if (bucket.remove(hit)) break;
                 }
+            }
+            java.nio.file.Path hitPath = hit.currentPath != null ? hit.currentPath : hit.file.toPath();
+            if (!fromSurplus && !java.nio.file.Files.exists(hitPath)) {   // déplacé ou supprimé depuis le scan
+                stillMissing.add((track.trackNo() > 0 ? track.trackNo() + ". " : "") + track.title());
+                continue;
             }
 
             // Construire le TagInfo complet

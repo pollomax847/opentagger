@@ -181,13 +181,20 @@ public class CompilationMatchDialog extends JDialog {
         // fait dans process(), qui tourne sur l'EDT.
         record WriteResult(FileEntry entry, TagInfo written) {}
         new SwingWorker<Void, WriteResult>() {
-            int written = 0, errors = 0;
+            int written = 0, errors = 0, stale = 0;
             final TagWriter writer = new TagWriter();
 
             @Override protected Void doInBackground() {
                 for (CompilationMatch m : toApply) {
                     File fichier = m.entry().currentPath != null
                             ? m.entry().currentPath.toFile() : m.entry().file;
+                    // Fichier ré-identifié, complété ou réenregistré depuis la recherche : écrire la correspondance
+                    // remettrait ses anciens tags par-dessus les nouveaux.
+                    if (!m.stillCurrent()) {
+                        System.out.println("[OT] Compilations : " + fichier.getName() + " modifié depuis la recherche — non relié.");
+                        stale++;
+                        continue;
+                    }
                     try {
                         TagInfo w = writer.write(fichier, m.updated());
                         publish(new WriteResult(m.entry(), w));
@@ -210,7 +217,8 @@ public class CompilationMatchDialog extends JDialog {
             @Override protected void done() {
                 setCursor(Cursor.getDefaultCursor());
                 String msg = I18n.t("%d morceau(x) relié(s) à leur compilation", written)
-                        + (errors > 0 ? I18n.t(", %d erreur(s)", errors) : "") + ".";
+                        + (errors > 0 ? I18n.t(", %d erreur(s)", errors) : "")
+                        + (stale > 0 ? I18n.t(", %d ignoré(s) (modifié(s) depuis la recherche)", stale) : "") + ".";
                 JOptionPane.showMessageDialog(CompilationMatchDialog.this, msg,
                         I18n.t("Résultat"), JOptionPane.INFORMATION_MESSAGE);
                 dispose();
