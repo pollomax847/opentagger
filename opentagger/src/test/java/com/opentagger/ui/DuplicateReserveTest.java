@@ -128,4 +128,36 @@ public class DuplicateReserveTest {
         assertEquals(List.of(wrong), refused);
         assertNull(AlbumCompletionWorker.claimSurplus(reserve, "rec-salsa", "C", "My Salsa", null));
     }
+
+    private static FileEntry lasting(String name, int sec) {
+        FileEntry e = entry(name);
+        e.current.durationSec = sec;
+        return e;
+    }
+
+    @Test
+    public void aReservedCopyOfAnotherLengthIsAnotherVersionAndIsNotGivenAway() {
+        // Vu le 2026-12-07 : la version longue (4:47) donnée à « NRJ Summer Hits Only 2015 » (3:32), des clips à des compilations.
+        Map<String, List<AlbumCompletionWorker.SurplusCopy>> reserve = new HashMap<>();
+        FileEntry extended = lasting("01 Five More Hours (Extended).mp3", 287);
+        FileEntry radio = lasting("Deorro x Chris Brown - Five More Hours.mp3", 214);
+        reserve.put("rec-5mh", new ArrayList<>(List.of(new AlbumCompletionWorker.SurplusCopy(extended, "A"),
+                new AlbumCompletionWorker.SurplusCopy(radio, "A"))));
+        Map<FileEntry, AlbumCompletionWorker.Refusal> refused = new HashMap<>();
+        assertSame(radio, AlbumCompletionWorker.claimSurplus(reserve, "rec-5mh", "NRJ", "Five More Hours", "Deorro x Chris Brown",
+                212_000, refused::put));
+        assertEquals(Map.of(extended, AlbumCompletionWorker.Refusal.LENGTH), refused);
+
+        // Le clip (+53 s) non plus ; une durée de piste inconnue ou un écart de quelques secondes ne refusent rien.
+        reserve.put("rec-desp", new ArrayList<>(List.of(new AlbumCompletionWorker.SurplusCopy(
+                lasting("Luis Fonsi - Despacito ft. Daddy Yan 2.mp3", 282), "A"))));
+        assertNull(AlbumCompletionWorker.claimSurplus(reserve, "rec-desp", "B", "Despacito", "Luis Fonsi", 229_000, null));
+        assertEquals(1, reserve.get("rec-desp").size());
+        assertEquals(282, AlbumCompletionWorker.durationSec(reserve.get("rec-desp").get(0).entry()));
+        assertSame(reserve.get("rec-desp").get(0).entry(),
+                AlbumCompletionWorker.claimSurplus(reserve, "rec-desp", "B", "Despacito", "Luis Fonsi", 0, null));
+        reserve.put("rec-mp", new ArrayList<>(List.of(new AlbumCompletionWorker.SurplusCopy(lasting("03 Pancho & Lefty.mp3", 283), "A"))));
+        assertSame(reserve.get("rec-mp").get(0).entry(),
+                AlbumCompletionWorker.claimSurplus(reserve, "rec-mp", "B", "Pancho and Lefty", "Merle Haggard", 288_000, null));
+    }
 }

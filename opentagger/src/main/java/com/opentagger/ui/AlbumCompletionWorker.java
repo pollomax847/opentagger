@@ -395,9 +395,13 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             boolean fromSurplus = false;
             synchronized (candidateIndex) {
                 // D'abord une copie en réserve du MÊME enregistrement (preuve exacte), puis la recherche par titre parmi les non reconnus.
-                hit = claimSurplus(surplus, track.recordingMbid(), relMbid, track.title(), track.artist(), refused -> publish(I18n.t(
-                        "  ✗ doublon %s non réaffecté à « %s » : son nom ne correspond pas au titre « %s » (identification douteuse)",
-                        refused.filename(), tl.album(), track.title())));
+                hit = claimSurplus(surplus, track.recordingMbid(), relMbid, track.title(), track.artist(), track.lengthMs(),
+                        (refused, why) -> publish(why == Refusal.LENGTH
+                                ? I18n.t("  ✗ doublon %s non réaffecté à « %s » : il dure %s, la piste « %s » %s (autre version)",
+                                        refused.filename(), tl.album(), minSec(durationSec(refused)), track.title(),
+                                        minSec(Math.round(track.lengthMs() / 1000f)))
+                                : I18n.t("  ✗ doublon %s non réaffecté à « %s » : son nom ne correspond pas au titre « %s » (identification douteuse)",
+                                        refused.filename(), tl.album(), track.title())));
                 fromSurplus = hit != null;
                 if (hit == null) hit = findCandidate(candidateIndex, track, releaseDiscTotal, anchorDirs);
                 if (hit == null) {
@@ -603,6 +607,23 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
 
     static FileEntry claimSurplus(Map<String, List<SurplusCopy>> surplus, String recordingMbid, String forRelease,
                                   String trackTitle, String trackArtist, java.util.function.Consumer<FileEntry> refused) {
+        return claimSurplus(surplus, recordingMbid, forRelease, trackTitle, trackArtist, 0,
+                refused == null ? null : (e, why) -> refused.accept(e));
+    }
+
+    /** Pourquoi une copie en réserve n'a pas été donnée à une piste. */
+    enum Refusal { NAME, LENGTH }
+
+    /**
+     * Idem, avec en plus la durée de la piste visée ({@code trackMs}, 0 = inconnue) : une copie dont la durée s'en écarte de
+     * plus de {@link #MAX_LENGTH_GAP_SEC} n'est pas cette piste, quelle que soit son identification — même règle que
+     * plausible() pour les fichiers retrouvés par leur titre. Vu le 2026-12-07 : « Five More Hours (Extended) » (4:47)
+     * donné à « NRJ Summer Hits Only 2015 » (3:32), clips « Despacito » (+53 s), « Like Glue » (+21 s), « Love Generation »
+     * (+13 s) donnés à des compilations — 4 des 57 recasements de la nuit.
+     */
+    static FileEntry claimSurplus(Map<String, List<SurplusCopy>> surplus, String recordingMbid, String forRelease,
+                                  String trackTitle, String trackArtist, int trackMs,
+                                  java.util.function.BiConsumer<FileEntry, Refusal> refused) {
         if (surplus == null || recordingMbid == null || recordingMbid.isBlank()) return null;
         List<SurplusCopy> list = surplus.get(recordingMbid);
         if (list == null) return null;
@@ -610,7 +631,12 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             SurplusCopy c = it.next();
             if (c.originRelease().equals(forRelease)) continue;
             if (trackTitle != null && !fileNameAgrees(c.entry().file.getName(), trackTitle, trackArtist)) {
-                if (refused != null) refused.accept(c.entry());
+                if (refused != null) refused.accept(c.entry(), Refusal.NAME);
+                continue;
+            }
+            int sec = durationSec(c.entry());
+            if (sec > 0 && trackMs > 0 && Math.abs(sec - Math.round(trackMs / 1000f)) > MAX_LENGTH_GAP_SEC) {
+                if (refused != null) refused.accept(c.entry(), Refusal.LENGTH);
                 continue;
             }
             it.remove();
@@ -618,6 +644,14 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
         }
         return null;
     }
+
+    /** Durée lue dans le fichier (scan), sinon celle notée à l'identification ; 0 si inconnue. */
+    static int durationSec(FileEntry e) {
+        if (e.current != null && e.current.durationSec > 0) return e.current.durationSec;
+        return e.result != null ? Math.max(0, e.result.durationSec) : 0;
+    }
+
+    static String minSec(int sec) { return String.format("%d:%02d", sec / 60, sec % 60); }
 
     /** Vrai sauf si le nom du fichier porte un vrai titre, différent de {@code trackTitle} (parenthèses, crochets et
      *  featuring ignorés des deux côtés : « (Clip officiel) », « (2) », « ft. X »). Un nom sans titre exploitable
