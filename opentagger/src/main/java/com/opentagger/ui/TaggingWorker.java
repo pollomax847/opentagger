@@ -1966,7 +1966,9 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                                  || MetadataCache.SOURCE_ACOUSTID.equals(cachedSource)
                                  || (MetadataCache.SOURCE_MBID.equals(cachedSource) && !listenFirst);
             TagInfo hist = cache.getTaggingHistory(knownMbid);
-            if (hist != null && (!hist.artist.isBlank() || !hist.title.isBlank())) {
+            // Artiste ET titre : un historique sans artiste (« – working ») était rendu à 100, puis le nom du fichier lui
+            // donnait pour artiste son numéro de piste (« 09 »). Vu le 2026-12-06 sur 12 morceaux de compilations.
+            if (hist != null && !hist.artist.isBlank() && !hist.title.isBlank()) {
                 if (trustedSource) {
                     // Empreinte audio → confiance totale, retour instantané
                     hist.score = 100;
@@ -1978,7 +1980,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                     log(I18n.t("  cache hit [text] → SongRec va vérifier : %s – %s", hist.artist, hist.title));
                 }
             } else if (hist != null) {
-                log(I18n.t("  cache hit IGNORÉ (artiste+titre vides) pour mbid=%s", knownMbid));
+                log(I18n.t("  cache hit IGNORÉ (artiste ou titre vide) pour mbid=%s", knownMbid));
             }
         }
 

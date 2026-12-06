@@ -52,6 +52,7 @@ public class LocalCorrector {
     public void correct(TagInfo info, Path fichier) {
         boolean wasEmpty = info.title.isBlank() && info.artist.isBlank();
         extractFromFilenameIfEmpty(info, fichier);
+        removeNumberBeforeArtist(info);
         // Capitaliser UNIQUEMENT les données extraites du nom de fichier (pas les données MB)
         if (wasEmpty) correctCapitalization(info);
         correctFeaturedArtist(info);
@@ -71,6 +72,9 @@ public class LocalCorrector {
         int dot = nom.lastIndexOf('.');
         if (dot > 0) nom = nom.substring(0, dot);
 
+        // « 0047. Scream & Shout 2 » : numéro de liste (point + espace), jamais le début d'un nom.
+        nom = LIST_NUMBER.matcher(nom).replaceFirst("");
+
         // Essai "01 - Artiste - Titre"
         Matcher m = FILE_TRACK_ARTIST_TITLE.matcher(nom);
         if (m.matches()) {
@@ -80,11 +84,56 @@ public class LocalCorrector {
             return;
         }
 
-        // Essai "Artiste - Titre"
+        // Essai "Artiste - Titre" — sauf « 09 - working » : « 09 » est le numéro de piste, pas l'artiste (vu le 2026-12-06 :
+        // 12 morceaux de compilations crédités « 09 », « 16 », « 04 »… à la place de Tate McRae & Khalid, Grandaddy…).
         m = FILE_ARTIST_TITLE.matcher(nom);
         if (m.matches()) {
-            if (info.artist.isBlank()) info.artist = titleCase(m.group(1).trim());
+            String first = m.group(1).trim();
+            if (isTrackNumber(first)) {
+                if (info.track.isBlank()) info.track = first.replaceFirst("^\\d{1,2}-", "");
+            } else if (info.artist.isBlank()) {
+                info.artist = titleCase(first);
+            }
             if (info.title.isBlank())  info.title  = titleCase(m.group(2).trim());
+        }
+    }
+
+    // ── 1b. Pas de numéro devant un artiste ─────────────────────────────────
+
+    /** « 0047. », « 12. » : numéro de liste suivi d'un point et d'une espace. */
+    private static final Pattern LIST_NUMBER = Pattern.compile("^\\d{1,4}\\.\\s+(?=\\S)");
+    /** « 09 », « 7 », « 1-01 », « 003 » : un numéro de piste (1 ou 2 chiffres, ou commençant par 0), pas « 113 » ni « 702 ». */
+    private static final Pattern TRACK_NUMBER = Pattern.compile("^(?:\\d{1,2}-)?(?:\\d{1,2}|0\\d{1,3})$");
+
+    static boolean isTrackNumber(String s) {
+        return s != null && TRACK_NUMBER.matcher(s.trim()).matches();
+    }
+
+    /**
+     * Un artiste qui ne vient pas de MusicBrainz (pas d'identifiant d'artiste : tags d'origine, nom de fichier) ne garde pas
+     * de numéro devant son nom — demande de l'utilisateur, 2026-12-06 :
+     * <ul>
+     *   <li>« 2579. Atlas Touch » → « Atlas Touch » (numéro de liste d'un téléchargeur) ;</li>
+     *   <li>« 09 » seul (un numéro de piste) → rien ;</li>
+     *   <li>« 1964 - Olympia 64 », identique au nom de l'album, avec « Johnny Hallyday » en artiste de l'album → ce dernier.</li>
+     * </ul>
+     * Les vrais noms à chiffres (« 113 », « 2Pac », « 50 Cent », « 13 Organisé ») ne bougent pas, et un artiste trouvé sur
+     * MusicBrainz n'est jamais touché.
+     */
+    public static void removeNumberBeforeArtist(TagInfo info) {
+        if (info.artistMbid != null && !info.artistMbid.isBlank()) return;
+        info.artist = LIST_NUMBER.matcher(info.artist).replaceFirst("").trim();
+        if (info.albumArtistMbid == null || info.albumArtistMbid.isBlank())
+            info.albumArtist = LIST_NUMBER.matcher(info.albumArtist).replaceFirst("").trim();
+        boolean albumArtistUsable = !info.albumArtist.isBlank() && !isTrackNumber(info.albumArtist)
+                && !info.albumArtist.equalsIgnoreCase(info.artist);
+        if (isTrackNumber(info.artist)) {
+            // Pas l'artiste de l'album à la place : sur « 09 - working » il valait « The Primitives » (faux, c'est Tate McRae
+            // & Khalid). Sans artiste, l'empreinte le trouvera.
+            info.artist = "";
+        } else if (albumArtistUsable && !info.album.isBlank() && info.artist.equalsIgnoreCase(info.album)
+                && Character.isDigit(info.artist.charAt(0))) {
+            info.artist = info.albumArtist;
         }
     }
 
