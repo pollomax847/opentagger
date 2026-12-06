@@ -6867,8 +6867,13 @@ public class MainFrame extends JFrame {
         long now = System.currentTimeMillis();
         if (lastCompilationSearchMs > 0 && now - lastCompilationSearchMs < every * 60_000L) return;
         if (WorkerHub.get().current(WorkerHub.TaskKind.COMPILATION_CLUSTER).isPresent()) return;
-        // Au démarrage, avant le chargement du tableau : une recherche sur 0 fichier consommait le créneau d'une heure.
-        if (!hasFileWithStatus(FileEntry.Status.TAGGED)) return;
+        // Rien à chercher : la recherche ne regarde que les fichiers TAGGED qui portent un résultat de CETTE session (enregistrés
+        // depuis le démarrage — ceux chargés du disque n'ont que leurs tags lus, entry.current). Une recherche sur 0 fichier
+        // consommait le créneau d'une heure.
+        boolean anyResult = false;
+        for (FileEntry e : tableModel.allEntries())
+            if (e.status == FileEntry.Status.TAGGED && e.result != null && !e.result.recordingMbid.isBlank()) { anyResult = true; break; }
+        if (!anyResult) return;
         lastCompilationSearchMs = now;
         groupByCompilations(true, () -> {});
     }
