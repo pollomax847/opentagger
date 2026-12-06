@@ -84,6 +84,7 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
     /** Source d'identification des fichiers TAGUÉS (une requête SQLite par fichier) : lue une fois par session. */
     private static final Map<String, String> SOURCE_BY_PATH = new ConcurrentHashMap<>();
     private static volatile int lastCandidateCount = -1;
+    private volatile boolean leavePendingToTagging = false;
     private long budgetMs = 0;              // 0 : pas de limite (lancement depuis le menu)
     private volatile long deadline = 0;
 
@@ -143,6 +144,13 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             // album" masquait des ancres TAGGED/IDENTIFIED et des candidats SKIPPED/PENDING hors
             // vue — la complétion ratait des albums pourtant présents dans la bibliothèque (même
             // classe de bug que le "round 13" de MainFrame/RenamePreviewDialog).
+            // Un taguage en cours garde ses fichiers PENDING (il peut les prendre à tout moment) : voir WorkerHub.conflictsWith.
+            boolean[] tagging = { false };
+            if (javax.swing.SwingUtilities.isEventDispatchThread())
+                tagging[0] = WorkerHub.get().current(WorkerHub.TaskKind.TAGGING).isPresent();
+            else
+                javax.swing.SwingUtilities.invokeAndWait(() -> tagging[0] = WorkerHub.get().current(WorkerHub.TaskKind.TAGGING).isPresent());
+            leavePendingToTagging = tagging[0];
             for (FileEntry e : tableModel.snapshot()) {
                 // IDENTIFIED accepté comme ancre au même titre que TAGGED : porte déjà les mêmes
                 // données d'identification complètes (releaseMbid/recordingMbid), juste pas
@@ -191,6 +199,7 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
                     // (titre compris) sont douteux, et l'écoute va trancher. Pas un fichier dont le scan n'a pas
                     // encore lu les tags.
                     if (e.forceReidentify || e.awaitingScan) continue;
+                    if (leavePendingToTagging && e.status == FileEntry.Status.PENDING) continue;
                     candidates.add(e);
                 }
             }
@@ -381,6 +390,8 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             // retirer" doit être atomique, sinon deux releases traitées en parallèle peuvent
             // réclamer le même fichier candidat.
             FileEntry hit;
+            FileEntry.Status claimedStatus;
+            TagInfo claimedResult;
             boolean fromSurplus = false;
             synchronized (candidateIndex) {
                 // D'abord une copie en réserve du MÊME enregistrement (preuve exacte), puis la recherche par titre parmi les non reconnus.
@@ -393,6 +404,8 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
                     stillMissing.add((track.trackNo() > 0 ? track.trackNo() + ". " : "") + track.title());
                     continue;
                 }
+                claimedStatus = hit.status;
+                claimedResult = hit.result;
                 // Retire hit de la liste qui le contient réellement (le titre normalisé qui a
                 // servi à le trouver peut différer de celui d'un doublon partageant la même clé).
                 for (List<FileEntry> bucket : candidateIndex.values()) {
@@ -478,7 +491,16 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             // direct par le TableRowSorter depuis l'EDT, et une mutation concurrente
             // pendant un tri casse le contrat de Comparator (déjà vu 697× en 3 jours).
             final FileEntry hitFinal = hit;
+            final FileEntry.Status statusWas = claimedStatus;
+            final TagInfo resultWas = claimedResult;
             SwingUtilities.invokeLater(() -> {
+                // Le taguage (ou une ré-identification demandée, la Passe complète) a pu prendre ce fichier entre-temps :
+                // son résultat l'emporte, la piste n'est pas appliquée.
+                if (hitFinal.status != statusWas || hitFinal.result != resultWas || hitFinal.forceReidentify) {
+                    log(I18n.t("  %s : modifié entre-temps par une autre tâche — piste « %s » non appliquée",
+                            hitFinal.filename(), ti.title));
+                    return;
+                }
                 hitFinal.result  = ti;
                 hitFinal.status  = FileEntry.Status.IDENTIFIED;
                 hitFinal.message = "";

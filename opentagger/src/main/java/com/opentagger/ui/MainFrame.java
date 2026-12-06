@@ -3893,6 +3893,7 @@ public class MainFrame extends JFrame {
         // moment — confirme que c'est un problème d'affichage, pas de traitement. Un tick de 3s
         // indépendant de tout worker garantit que l'écart ne dépasse jamais quelques secondes.
         new javax.swing.Timer(3000, e -> refreshStats()).start();
+        startSlotTimer();
 
         // Taille réelle (somme des tailles de fichiers) de la bibliothèque chargée, en Go/To. Masqué
         // tant que rien n'est chargé. L'infobulle (détail par format + espace libre du disque) n'est
@@ -6812,6 +6813,26 @@ public class MainFrame extends JFrame {
         SwingUtilities.invokeLater(this::compilationSearchIfDue);
     }
 
+    /**
+     * Les deux créneaux ne se prenaient qu'en fin de lot de taguage (onTaggingDone). Or après un démarrage le lot est nourri
+     * par le scan pendant des heures (fichiers chargés au fil de l'eau, ré-identifications demandées) : pas de fin de lot,
+     * donc ni complétion d'album ni recherche de compilations (vu le 2026-12-06, rien de 20:30 à 21:00+). Pendant un taguage,
+     * on regarde donc aussi toutes les 2 minutes si un créneau est dû.
+     */
+    private void startSlotTimer() {
+        new javax.swing.Timer(120_000, e -> {
+            if (WorkerHub.get().current(WorkerHub.TaskKind.TAGGING).isEmpty()) return;   // hors taguage : onTaggingDone
+            if (Config.get().postTagCompletion() == Config.PostTagCompletion.FIELDS_AND_ALBUMS) albumCompletionSlotIfDue();
+            compilationSearchIfDue();
+        }).start();
+    }
+
+    private boolean hasFileWithStatus(FileEntry.Status... wanted) {
+        for (FileEntry e : tableModel.allEntries())          // EDT
+            for (FileEntry.Status st : wanted) if (e.status == st) return true;
+        return false;
+    }
+
     private long lastAlbumSlotMs = 0;
     private long lastCompilationSearchMs = 0;
     private boolean albumSlotIsAutomatic = false;   // la complétion d'album en cours est un créneau automatique
@@ -6831,8 +6852,9 @@ public class MainFrame extends JFrame {
             System.out.println("[OT] Complétion des albums : créneau reporté (encore en cours : " + String.join(", ", blockers) + ")");
             return;
         }
+        if (!hasFileWithStatus(FileEntry.Status.TAGGED, FileEntry.Status.IDENTIFIED)) return;   // tableau pas encore chargé
         lastAlbumSlotMs = now;
-        System.out.println("[OT] Complétion des albums : créneau de " + slot + " min entre deux lots de taguage.");
+        System.out.println("[OT] Complétion des albums : créneau de " + slot + " min.");
         completeAlbums(slot);
     }
 
@@ -6845,6 +6867,8 @@ public class MainFrame extends JFrame {
         long now = System.currentTimeMillis();
         if (lastCompilationSearchMs > 0 && now - lastCompilationSearchMs < every * 60_000L) return;
         if (WorkerHub.get().current(WorkerHub.TaskKind.COMPILATION_CLUSTER).isPresent()) return;
+        // Au démarrage, avant le chargement du tableau : une recherche sur 0 fichier consommait le créneau d'une heure.
+        if (!hasFileWithStatus(FileEntry.Status.TAGGED)) return;
         lastCompilationSearchMs = now;
         groupByCompilations(true, () -> {});
     }

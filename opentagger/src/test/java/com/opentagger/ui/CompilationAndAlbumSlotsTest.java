@@ -27,9 +27,10 @@ public class CompilationAndAlbumSlotsTest {
         assertTrue("deux recherches à la fois", conflict(WorkerHub.TaskKind.COMPILATION_CLUSTER, WorkerHub.TaskKind.COMPILATION_CLUSTER));
     }
 
-    @Test public void albumCompletionRunsBesideThePasseCompleteButNotBesideTaggingOrSaving() {
+    @Test public void albumCompletionRunsBesideThePasseCompleteAndTaggingButNotBesideSaving() {
         assertFalse(conflict(WorkerHub.TaskKind.ALBUM_COMPLETION, WorkerHub.TaskKind.INFO_COMPLETER));
-        assertTrue("mêmes fichiers PENDING", conflict(WorkerHub.TaskKind.ALBUM_COMPLETION, WorkerHub.TaskKind.TAGGING));
+        // Un lot de taguage nourri par le scan ne finit pas pendant des heures ; la complétion laisse alors ses PENDING au taguage.
+        assertFalse(conflict(WorkerHub.TaskKind.ALBUM_COMPLETION, WorkerHub.TaskKind.TAGGING));
         assertTrue(conflict(WorkerHub.TaskKind.ALBUM_COMPLETION, WorkerHub.TaskKind.SAVE));
     }
 

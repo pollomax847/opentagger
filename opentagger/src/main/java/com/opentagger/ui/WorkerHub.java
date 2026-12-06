@@ -231,6 +231,12 @@ public final class WorkerHub {
         // Passe complète qui ne finit pas. Le taguage, lui, reste exclu (mêmes fichiers PENDING des deux côtés) : la
         // complétion d'album prend un créneau entre deux lots (MainFrame.onTaggingDone).
         if (either(a, b, TaskKind.ALBUM_COMPLETION, TaskKind.INFO_COMPLETER)) return false;
+        // Complétion d'album ∥ taguage (2026-12-06, plus tard) : au démarrage, le lot de taguage est nourri par le scan pendant des
+        // heures (fichiers chargés au fil de l'eau, ré-identifications demandées) — il n'y avait donc jamais de « fin de lot » et
+        // la complétion ne passait pas (vu : rien de 20:30 à 21:00+). Pendant un taguage, la complétion ne prend plus aucun
+        // fichier PENDING (ceux du taguage) : seulement des SKIPPED et des doublons ; et elle n'applique une piste que si le
+        // fichier n'a pas bougé depuis qu'elle l'a choisi (AlbumCompletionWorker, sur l'EDT).
+        if (either(a, b, TaskKind.ALBUM_COMPLETION, TaskKind.TAGGING)) return false;
         // INFO_COMPLETER (InfoCompleterWorker, "▶ COMPLÉTER") : ne cible QUE les fichiers déjà
         // status==TAGGED||IDENTIFIED (autoCompleteIncomplete(), snapshot figé passé au constructeur,
         // jamais de relecture live de tableModel) — disjoint par construction de la cible de Tagger
