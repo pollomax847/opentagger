@@ -975,11 +975,8 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // d'un enregistrement sans durée connue, ni comme « autre version » d'un morceau plus court (un concert des Grateful
             // Dead de 30 min n'est pas celui de 17 min d'un autre soir) : ses tags restent alors tels quels.
             if (longRecheck) {
-                String src = lastFindTagsSource.get();
-                boolean heard = MetadataCache.SOURCE_ACOUSTID.equals(src) || MetadataCache.SOURCE_SONGREC.equals(src);
                 int fileSec = entry.current.durationSec;
-                boolean sameLength = sameLongLength(fileSec, best.mbDurationSec);
-                if (!heard && !sameLength) {
+                if (!longFormatConfirmed(lastFindTagsSource.get(), fileSec, best.mbDurationSec)) {
                     entry.candidates = results;
                     entry.status = FileEntry.Status.SKIPPED;
                     entry.skipReason = com.opentagger.model.SkipReason.NOT_IDENTIFIED;
@@ -1475,6 +1472,15 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     private static final java.util.regex.Pattern TRACK_VERSION = java.util.regex.Pattern.compile(
             "(?iU)[(\\[][^)\\]]*\\b(remix|rmx|edit|rework|bootleg|dub|vip|original mix|extended mix|club mix|radio mix)\\b[^)\\]]*[)\\]]"
             + "|\\s(feat\\.?|ft\\.)\\s");
+
+    /** Format long revérifié : confirmé par l'empreinte AcoustID, ou par un enregistrement MusicBrainz de même durée.
+     *  Shazam (SongRec) n'écoute que quelques secondes : un set qui CONTIENT le morceau donne la même réponse, et le nom du
+     *  fichier peut venir de Shazam lui-même (songrec-rename) — « confirmé par le nom » tourne alors en rond. Vu le
+     *  2026-12-06 : un set de 53 min « identifié » comme « Alex Dias – Mococa (Fernando Tessis Remix) ». SongRec ne compte
+     *  donc qu'avec une durée MusicBrainz identique ; AcoustID, lui, compare l'empreinte avec la durée du fichier entier. */
+    static boolean longFormatConfirmed(String source, int fileSec, int mbSec) {
+        return MetadataCache.SOURCE_ACOUSTID.equals(source) || sameLongLength(fileSec, mbSec);
+    }
 
     /** Format long revérifié sans écoute : l'enregistrement MusicBrainz doit avoir la MÊME durée (à 5 % ou 30 s près), pas
      *  seulement une durée « pas incohérente » ({@link FileEntry#isDurationMismatch} tolère +50 % : un fichier de 30 min y

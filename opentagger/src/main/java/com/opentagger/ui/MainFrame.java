@@ -1076,16 +1076,19 @@ public class MainFrame extends JFrame {
      * Fichier « tagué » de 20 min ou plus dont les tags nomment un morceau sans que l'écoute l'ait jamais confirmé : à
      * revérifier (demande de l'utilisateur, 2026-12-05). Ses tags viennent d'un autre outil (MBID présent, inconnu de
      * l'historique) ou du repli « tags existants » d'OpenTagger, ou d'une identification texte/MBID d'avant cette date.
-     * Pas de nouvelle vérification après un enregistrement par OpenTagger depuis, ni après une identification à l'écoute ;
+     * Pas de nouvelle vérification après un enregistrement par OpenTagger depuis, ni après une identification par
+     * l'empreinte AcoustID ou le disque (DiscID) — Shazam, qui n'écoute qu'un extrait, ne suffit pas (2026-12-06) ;
      * un verdict « non confirmé » est retenu 30 jours comme les autres (skipped_verdicts).
      */
     static boolean needsLongFormatRecheck(com.opentagger.model.TagInfo ti, MetadataCache.HistoryRow h) {
         if (ti == null || ti.durationSec < Config.get().djMixMinDurationSec()) return false;
         if (h != null) {
             String src = h.source();
-            if (MetadataCache.SOURCE_ACOUSTID.equals(src) || MetadataCache.SOURCE_SONGREC.equals(src)
-                    || MetadataCache.SOURCE_DISCID.equals(src) || h.ts() >= LONG_FORMAT_RECHECK_SINCE) return false;
-            if (MetadataCache.SOURCE_UNVERIFIED_TAGS.equals(src)) return true;
+            if (MetadataCache.SOURCE_ACOUSTID.equals(src) || MetadataCache.SOURCE_DISCID.equals(src)
+                    || h.ts() >= LONG_FORMAT_RECHECK_SINCE) return false;
+            // Shazam (SongRec) n'écoute que quelques secondes : un set a pu être enregistré sous le nom d'un des morceaux
+            // qu'il contient (voir TaggingWorker.longFormatConfirmed), le plus souvent sans MBID.
+            if (MetadataCache.SOURCE_UNVERIFIED_TAGS.equals(src) || MetadataCache.SOURCE_SONGREC.equals(src)) return true;
         }
         return !ti.recordingMbid.isBlank();
     }

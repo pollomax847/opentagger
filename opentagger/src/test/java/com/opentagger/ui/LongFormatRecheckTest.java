@@ -33,8 +33,13 @@ public class LongFormatRecheckTest {
 
     @Test public void listenedToOrSavedSinceIsNotRecheckedAgain() {
         assertFalse(MainFrame.needsLongFormatRecheck(tags(1535, "79e74c63"), new MetadataCache.HistoryRow("acoustid", BEFORE)));
-        assertFalse(MainFrame.needsLongFormatRecheck(tags(1535, "79e74c63"), new MetadataCache.HistoryRow("songrec", BEFORE)));
         assertFalse(MainFrame.needsLongFormatRecheck(tags(2177, ""), new MetadataCache.HistoryRow("unverified_tags", AFTER)));
+    }
+
+    @Test public void aLongFileSavedOnShazamsWordAloneIsRechecked() {
+        assertTrue(MainFrame.needsLongFormatRecheck(tags(3180, ""), new MetadataCache.HistoryRow("songrec", BEFORE)));
+        assertTrue(MainFrame.needsLongFormatRecheck(tags(3180, "79e74c63"), new MetadataCache.HistoryRow("songrec", BEFORE)));
+        assertFalse(MainFrame.needsLongFormatRecheck(tags(3180, ""), new MetadataCache.HistoryRow("songrec", AFTER)));
     }
 
     @Test public void shortFilesAndTagsThatNameNoRecordingAreLeftAlone() {
@@ -68,5 +73,14 @@ public class LongFormatRecheckTest {
         assertFalse(TaggingWorker.sameLongLength(1800, 1200));           // 30 min contre 20 : FileEntry l'acceptait
         assertFalse(TaggingWorker.sameLongLength(1380, 1020));           // un autre soir de 17 min
         assertFalse(TaggingWorker.sameLongLength(1380, 0));              // durée inconnue
+    }
+
+    @Test public void shazamAloneDoesNotConfirmALongFileButAcoustIdDoes() {
+        assertFalse("set de 53 min, Shazam sur un extrait, MB sans durée",
+                TaggingWorker.longFormatConfirmed(MetadataCache.SOURCE_SONGREC, 3180, 0));
+        assertFalse(TaggingWorker.longFormatConfirmed(MetadataCache.SOURCE_SONGREC, 3180, 330));
+        assertTrue(TaggingWorker.longFormatConfirmed(MetadataCache.SOURCE_SONGREC, 1378, 1380));
+        assertTrue(TaggingWorker.longFormatConfirmed(MetadataCache.SOURCE_ACOUSTID, 1500, 0));
+        assertFalse(TaggingWorker.longFormatConfirmed("text", 1800, 1200));
     }
 }
