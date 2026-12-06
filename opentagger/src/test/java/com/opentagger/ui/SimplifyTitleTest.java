@@ -34,4 +34,14 @@ public class SimplifyTitleTest {
         assertEquals("(feat. X)", TaggingWorker.simplifyTitle("(feat. X)"));
         assertEquals("", TaggingWorker.simplifyTitle(null));
     }
+
+    @Test
+    public void aFeaturingInsideParenthesesIsNotCutInTheMiddle() {   // 2026-12-06
+        assertEquals("Shout HELLO! (Martin Solveig feat. Dragonette vs. KISS)",
+                TaggingWorker.simplifyTitle("Shout HELLO! (Martin Solveig feat. Dragonette vs. KISS)"));
+        assertEquals("Funk Machine (Asterix Funk) (Big Ali feat. Lois Andrea)",
+                TaggingWorker.simplifyTitle("Funk Machine (Asterix Funk) (Big Ali feat. Lois Andrea)"));
+        assertEquals("Dirty Dancer (Alex Sayz remix)", TaggingWorker.simplifyTitle("Dirty Dancer (Alex Sayz remix) feat. Usher"));
+        assertEquals("Promises", TaggingWorker.simplifyTitle("Promises feat. Sam Smith"));
+    }
 }

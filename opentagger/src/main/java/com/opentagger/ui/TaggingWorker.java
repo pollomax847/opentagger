@@ -2515,16 +2515,18 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 }
                 // Dernier recours : titre contient "Artiste-Titre" ou "Artiste - Titre" → splitter
                 // Ex: titre="Bob Sinclar-Give A Lil Love" → artiste="Bob Sinclar", titre="Give A Lil Love"
-                if (artist.isBlank() && title.contains("-")) {
-                    int idx = title.indexOf(" - ");
+                // Tiret entre parenthèses jamais pris pour le séparateur : « Friday (8-Bit Riton…) » donnait l'artiste
+                // « Friday (8 », « Bug a Boo (H-Town Screwed mix) » l'artiste « Bug A Boo (h » (vu le 2026-12-06).
+                int spaced = topLevelDash(title);
+                int bare = topLevelChar(title, '-');
+                if (artist.isBlank() && (spaced > 0 || bare > 0)) {
                     String potArtist, potTitle;
-                    if (idx > 0) {
-                        potArtist = title.substring(0, idx).trim();
-                        potTitle  = title.substring(idx + 3).trim();
+                    if (spaced > 0) {
+                        potArtist = title.substring(0, spaced).trim();
+                        potTitle  = title.substring(spaced + 3).trim();
                     } else {
-                        idx = title.indexOf('-');
-                        potArtist = title.substring(0, idx).trim();
-                        potTitle  = title.substring(idx + 1).trim();
+                        potArtist = title.substring(0, bare).trim();
+                        potTitle  = title.substring(bare + 1).trim();
                     }
                     if (!potArtist.isBlank() && !potTitle.isBlank()
                             && !isGenericTag(potArtist) && !TagEnrichment.hasNonLatinChars(potArtist)
@@ -4109,13 +4111,33 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         return v;
     }
 
+    private static final java.util.regex.Pattern FEAT_WORD =
+            java.util.regex.Pattern.compile("(?i)\\s+(?:feat\\.?|ft\\.?|featuring)\\s+");
+
+    /** Profondeur de parenthèses/crochets à la position {@code index}. */
+    static int depthAt(String s, int index) {
+        int depth = 0;
+        for (int i = 0; i < index && i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '(' || c == '[') depth++;
+            else if ((c == ')' || c == ']') && depth > 0) depth--;
+        }
+        return depth;
+    }
+
     /** Titre sans invité « (feat. …) » / « [ft. …] » / « feat. … » final, ni marqueur de copie « (1) ». Ne touche PAS aux autres parenthèses
      *  (« (Remix) », « (Live) »… qui distinguent vraiment les enregistrements). */
     static String simplifyTitle(String title) {
         if (title == null) return "";
         String s = title
-            .replaceAll("(?i)\\s*[\\(\\[]\\s*(?:feat\\.?|ft\\.?|featuring|avec)\\s[^\\)\\]]*[\\)\\]]", "")
-            .replaceAll("(?i)\\s+(?:feat\\.?|ft\\.?|featuring)\\s+.+$", "")
+            .replaceAll("(?i)\\s*[\\(\\[]\\s*(?:feat\\.?|ft\\.?|featuring|avec)\\s[^\\)\\]]*[\\)\\]]", "");
+        // « feat. … » final retiré seulement hors parenthèses : « Shout HELLO! (Martin Solveig feat. Dragonette vs. KISS) »
+        // devenait « Shout HELLO! (Martin Solveig » (vu le 2026-12-06).
+        java.util.regex.Matcher m = FEAT_WORD.matcher(s);
+        while (m.find()) {
+            if (depthAt(s, m.start()) == 0 && m.end() < s.length()) { s = s.substring(0, m.start()); break; }
+        }
+        s = s
             .replaceAll("\\s*\\(\\d{1,2}\\)\\s*$", "")
             .replaceAll("\\s{2,}", " ")
             .trim();
@@ -4224,12 +4246,21 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
      */
     /** Premier « - » hors parenthèses et crochets, ou -1. */
     static int topLevelDash(String s) {
+        return topLevel(s, " - ");
+    }
+
+    /** Premier caractère {@code c} hors parenthèses et crochets, ou -1. */
+    static int topLevelChar(String s, char c) {
+        return topLevel(s, String.valueOf(c));
+    }
+
+    private static int topLevel(String s, String what) {
         int depth = 0;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
             if (c == '(' || c == '[') depth++;
             else if ((c == ')' || c == ']') && depth > 0) depth--;
-            else if (depth == 0 && s.startsWith(" - ", i)) return i;
+            else if (depth == 0 && s.startsWith(what, i)) return i;
         }
         return -1;
     }
