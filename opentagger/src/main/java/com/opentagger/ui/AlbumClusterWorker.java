@@ -90,7 +90,7 @@ public class AlbumClusterWorker extends SwingWorker<Void, String> {
         // allEntries() : TOUTE la bibliothèque, filtre de la table ignoré — sinon un filtre actif
         // au moment du clic laisserait des albums entiers hors de la passe.
         Map<String, List<FileEntry>> groups = new LinkedHashMap<>();
-        for (FileEntry e : tableModel.allEntries()) {
+        for (FileEntry e : tableModel.snapshot()) {
             if (e.status == FileEntry.Status.TAGGED && e.result != null && !e.result.releaseMbid.isBlank()) {
                 groups.computeIfAbsent(e.result.releaseMbid, k -> new ArrayList<>()).add(e);
             }

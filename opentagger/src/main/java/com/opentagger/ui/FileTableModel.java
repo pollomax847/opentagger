@@ -131,6 +131,25 @@ public class FileTableModel extends AbstractTableModel {
      *  actuelle, contrairement à get()/getRowCount() qui portent sur `visible`. */
     public List<FileEntry> allEntries() { return java.util.Collections.unmodifiableList(entries); }
 
+    /**
+     * Copie de la liste prise sur l'EDT, pour un fil d'arrière-plan. allEntries() est une VUE de la liste que le scan
+     * remplit sur l'EDT : la parcourir depuis un autre fil pendant un scan lève ConcurrentModificationException. Vu le
+     * 2026-12-06 : la complétion d'album, lancée pour la première fois pendant un scan, s'arrêtait net sans un mot.
+     */
+    public List<FileEntry> snapshot() {
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) return new java.util.ArrayList<>(entries);
+        java.util.concurrent.atomic.AtomicReference<List<FileEntry>> out = new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            javax.swing.SwingUtilities.invokeAndWait(() -> out.set(new java.util.ArrayList<>(entries)));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw new IllegalStateException(e.getCause());
+        }
+        return out.get();
+    }
+
     public void replaceAll(List<FileEntry> list) {
         entries.clear();
         members.clear();

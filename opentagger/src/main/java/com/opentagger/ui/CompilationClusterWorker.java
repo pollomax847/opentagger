@@ -127,7 +127,7 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
         try {
             List<FileEntry> candidates = new ArrayList<>();
             int alreadyChecked = 0;
-            for (FileEntry entry : tableModel.allEntries()) {
+            for (FileEntry entry : tableModel.snapshot()) {
                 if (entry.status == FileEntry.Status.TAGGED && entry.result != null
                         && !entry.result.recordingMbid.isBlank()) {
                     if (budgetMs > 0 && CHECKED.contains(checkKey(entry))) { alreadyChecked++; continue; }
@@ -389,7 +389,13 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
     protected void done() {
         List<CompilationMatch> matches = List.of();
         if (!isCancelled()) {
-            try { matches = get(); } catch (Exception ignored) {}
+            try { matches = get(); }
+            catch (java.util.concurrent.ExecutionException ex) {
+                // Avant : exception avalée, la passe semblait juste ne rien trouver.
+                Throwable c = ex.getCause() != null ? ex.getCause() : ex;
+                if (logLine != null) logLine.accept(I18n.t("  recherche arrêtée sur une erreur — %s", c));
+                c.printStackTrace(System.out);
+            } catch (Exception ignored) {}
             String summary = I18n.t("Grouper par compilations — %d correspondance(s) trouvée(s).", matches.size());
             statusCallback.accept(summary);
             if (logLine != null) logLine.accept(summary);

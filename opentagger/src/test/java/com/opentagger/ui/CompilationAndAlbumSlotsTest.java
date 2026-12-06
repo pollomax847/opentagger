@@ -79,6 +79,18 @@ public class CompilationAndAlbumSlotsTest {
         assertFalse(CompilationClusterWorker.looksLikeCompilationTrack(tagged("/m/Muse/Drones/01.mp3", "Drones", "Muse"), series));
     }
 
+    @Test public void aBackgroundPassReadsACopyOfTheTableTakenOnTheEdtNotTheListTheScanIsFilling() throws Exception {
+        FileTableModel m = new FileTableModel();
+        javax.swing.SwingUtilities.invokeAndWait(() -> { m.add(tagged("/m/a.mp3", "A", "B")); m.add(tagged("/m/b.mp3", "A", "B")); });
+        List<FileEntry> snap = m.snapshot();   // fil du test = pas l'EDT, comme doInBackground()
+        java.util.Iterator<FileEntry> it = snap.iterator();
+        it.next();
+        javax.swing.SwingUtilities.invokeAndWait(() -> m.add(tagged("/m/c.mp3", "A", "B")));   // le scan continue
+        it.next();                              // allEntries() levait ConcurrentModificationException ici
+        assertEquals(2, snap.size());
+        assertEquals(3, m.snapshot().size());
+    }
+
     @Test public void aTrackRelinkedToACompilationTakesTheWholeReleaseContextOfThatCompilation() {
         TagInfo studio = new TagInfo();
         studio.artist = "David Guetta"; studio.title = "Memories"; studio.recordingMbid = "rec";

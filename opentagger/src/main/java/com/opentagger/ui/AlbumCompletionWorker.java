@@ -143,7 +143,7 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
             // album" masquait des ancres TAGGED/IDENTIFIED et des candidats SKIPPED/PENDING hors
             // vue — la complétion ratait des albums pourtant présents dans la bibliothèque (même
             // classe de bug que le "round 13" de MainFrame/RenamePreviewDialog).
-            for (FileEntry e : tableModel.allEntries()) {
+            for (FileEntry e : tableModel.snapshot()) {
                 // IDENTIFIED accepté comme ancre au même titre que TAGGED : porte déjà les mêmes
                 // données d'identification complètes (releaseMbid/recordingMbid), juste pas
                 // encore écrites sur le disque — inutile d'attendre "Enregistrer tout" pour
@@ -525,6 +525,13 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
     @Override
     protected void done() {
         if (!isCancelled()) {
+            // Une exception dans doInBackground() restait muette (SwingWorker la garde pour get(), jamais appelé ici).
+            try { get(); }
+            catch (java.util.concurrent.ExecutionException ex) {
+                Throwable c = ex.getCause() != null ? ex.getCause() : ex;
+                log(I18n.t("Complétion des albums : arrêtée sur une erreur — %s", c));
+                c.printStackTrace(System.out);
+            } catch (Exception ignored) {}
             statusCallback.accept(I18n.t(
                 "Complétion albums — %d album(s) analysé(s), %d piste(s) récupérée(s)",
                 releases.get(), matched.get()));
