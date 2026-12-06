@@ -26,8 +26,18 @@ import javax.swing.UIManager;
  */
 public class NowTaggingCard extends JComponent {
 
-    static final int MAX_ROWS = 4;
-    private static final int PAD = 12, ROW_H = 38, TITLE_H = 26, TASK_H = 18, ICON = 22, BAR_W = 70;
+    private static final int PAD = 12, ROW_H = 38, ROW_H_COMPACT = 32, TITLE_H = 26, TASK_H = 18, ICON = 22, BAR_W = 70;
+
+    /** Autant de lignes que de fichiers tagués en parallèle (batch.threads) — 2026-12-06, demande utilisateur : « 12 fichiers »
+     *  annoncés mais 4 affichés (la limite à 4 venait du style « Rétro » du 2026-12-05). Au-delà, « et N autre(s) ». */
+    static int maxRows() {
+        return Math.max(4, com.opentagger.Config.get().batchThreads());
+    }
+
+    /** Lignes un peu plus serrées dès qu'il y en a plus de 4, pour laisser de la place au détail du fichier en dessous. */
+    private int rowH() {
+        return items.size() > 4 ? ROW_H_COMPACT : ROW_H;
+    }
 
     private final Supplier<List<String>> tasks;
     private List<NowTagging.Item> items = List.of();
@@ -62,12 +72,13 @@ public class NowTaggingCard extends JComponent {
     }
 
     private static int rowsShown(List<NowTagging.Item> l) {
-        return l.size() <= MAX_ROWS ? l.size() : MAX_ROWS + 1;   // + une ligne « et N autres »
+        int max = maxRows();
+        return l.size() <= max ? l.size() : max + 1;   // + une ligne « et N autres »
     }
 
     @Override public Dimension getPreferredSize() {
         int rows = rowsShown(items);
-        int h = PAD + TITLE_H + rows * ROW_H + (rows > MAX_ROWS ? -ROW_H + TASK_H : 0)
+        int h = PAD + TITLE_H + rows * rowH() + (rows > maxRows() ? -rowH() + TASK_H : 0)
                 + (taskLines.isEmpty() ? 0 : 9 + taskLines.size() * TASK_H) + PAD;
         if (items.isEmpty()) h = PAD + TITLE_H + 2 + taskLines.size() * TASK_H + PAD;
         return new Dimension(260, h);
@@ -111,7 +122,8 @@ public class NowTaggingCard extends JComponent {
             g.drawString(count, right - fm.stringWidth(count), y + fm.getAscent());
             y += TITLE_H;
 
-            int shown = Math.min(items.size(), MAX_ROWS);
+            int max = maxRows(), rowH = rowH();
+            int shown = Math.min(items.size(), max);
             for (int i = 0; i < shown; i++) {
                 NowTagging.Item it = items.get(i);
                 // Petite vignette neutre : une note sur fond d'accent atténué (aucune lecture de pochette sur le disque).
@@ -139,13 +151,13 @@ public class NowTaggingCard extends JComponent {
                 g.fill(new RoundRectangle2D.Float(barX, barY, BAR_W, 4, 4, 4));
                 g.setColor(accent);
                 g.fill(new RoundRectangle2D.Float(barX, barY, (float) (BAR_W * it.stage().fraction), 4, 4, 4));
-                y += ROW_H;
+                y += rowH;
             }
-            if (items.size() > MAX_ROWS) {
+            if (items.size() > max) {
                 g.setFont(small);
                 g.setColor(muted);
                 FontMetrics fms = g.getFontMetrics();
-                g.drawString(I18n.t("et %d autre(s)", items.size() - MAX_ROWS), x + ICON + 10, y + fms.getAscent());
+                g.drawString(I18n.t("et %d autre(s)", items.size() - max), x + ICON + 10, y + fms.getAscent());
                 y += TASK_H;
             }
 
