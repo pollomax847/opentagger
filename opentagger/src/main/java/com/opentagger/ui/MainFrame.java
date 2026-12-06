@@ -5226,8 +5226,32 @@ public class MainFrame extends JFrame {
      */
     private long lastReidentifyCheckMs = 0;
 
+    private boolean reidentifyLeftoversMerged = false;
+
     private List<FileEntry> takeReidentifyRequest() {
         java.nio.file.Path req = java.nio.file.Paths.get(Config.configDir(), "reidentify_request.txt");
+        // Pris par la session précédente sans être traités (arrêt de l'appli) : remis dans la demande.
+        if (!reidentifyLeftoversMerged) {
+            reidentifyLeftoversMerged = true;
+            List<String> left = ReidentifyInFlight.leftovers();
+            if (!left.isEmpty()) {
+                try {
+                    java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
+                    if (java.nio.file.Files.isRegularFile(req)) merged.addAll(java.nio.file.Files.readAllLines(req));
+                    merged.addAll(left);
+                    merged.removeIf(String::isBlank);
+                    java.nio.file.Path tmp = req.resolveSibling("reidentify_request.txt.tmp");
+                    java.nio.file.Files.write(tmp, new ArrayList<>(merged));
+                    java.nio.file.Files.move(tmp, req, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                    System.out.println("[OT] Ré-identification demandée : " + left.size()
+                            + " fichier(s) pris par la session précédente sans avoir été traités, remis dans la demande.");
+                } catch (java.io.IOException ex) {
+                    System.out.println("[OT] Ré-identification : reprise impossible — " + ex.getMessage());
+                    ReidentifyInFlight.taken(left);   // gardés pour la prochaine fois
+                }
+            }
+        }
         if (!java.nio.file.Files.isRegularFile(req)) return List.of();
         java.util.Set<String> wanted = new java.util.LinkedHashSet<>();
         try {
@@ -5239,6 +5263,7 @@ public class MainFrame extends JFrame {
             return List.of();
         }
         List<FileEntry> marked = new ArrayList<>();
+        List<String> takenPaths = new ArrayList<>();
         java.util.Set<String> matched = new java.util.HashSet<>();
         for (FileEntry e : tableModel.allEntries()) {
             String orig = e.file.getAbsolutePath();
@@ -5261,7 +5286,9 @@ public class MainFrame extends JFrame {
             e.keepInPlaceIfSkipped = true;
             tableModel.update(e);
             marked.add(e);
+            takenPaths.add(hit);
         }
+        ReidentifyInFlight.taken(takenPaths);   // repris au prochain démarrage s'ils ne sont pas traités d'ici là
         wanted.removeAll(matched);
         boolean scansDone = activeScanWorkers.isEmpty();
         String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new java.util.Date());

@@ -463,6 +463,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // classe) sérialisait tout le monde au moindre accès au cache, réduisant le
         // parallélisme réel à peu de chose près à du séquentiel sur une grosse bibliothèque
         // (trouvé en direct via jstack, plusieurs threads BLOCKED sur le même moniteur).
+        final boolean forcedRequest = entry.forceReidentify;   // remis à false par processEntry()
         NowTagging.begin(entry);   // carte « En cours » (colonne de droite)
         try (MetadataCache taskCache = new MetadataCache()) {
             // Un seul client MusicBrainz pour le fichier, partagé avec AcoustID : l'indice d'album et les faits du fichier
@@ -472,6 +473,9 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         } finally {
             NowTagging.end(entry);
         }
+
+        // Ré-identification demandée (reidentify_request.txt) menée à son terme : plus à reprendre après un redémarrage.
+        if (forcedRequest && !(isCancelled() && entry.status == FileEntry.Status.PROCESSING)) ReidentifyInFlight.done(entry);
 
         // Si annulé pendant processEntry, remettre l'entrée en attente
         if (isCancelled() && entry.status == FileEntry.Status.PROCESSING) {
