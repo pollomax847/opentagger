@@ -304,6 +304,15 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                     runOne(late, done.get() + 1, done);
                 }
                 runOne(entry, fileIdx, done);
+                // Et après : sinon ce qui arrive pendant la DERNIÈRE tâche d'un lot attend le lot suivant. Vu le 2026-12-06 :
+                // un premier lot d'un seul fichier, 247 ré-identifications prises pendant qu'il tournait, rien de traité
+                // pendant 4 min (fin de lot, purge du cache, lot suivant).
+                while (!isCancelled() && (prio = PRIORITY_INBOX.poll()) != null) {
+                    if (prio.status == FileEntry.Status.PENDING) {
+                        extraTotal.incrementAndGet();
+                        runOne(prio, done.get() + 1, done);
+                    }
+                }
             }));
         }
 
