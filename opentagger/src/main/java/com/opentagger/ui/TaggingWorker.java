@@ -1253,7 +1253,13 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // était déjà là" a un sens, cohérent avec le bug de confiance aveugle SongRec déjà
             // corrigé cette session pour la même raison. Chaque restauration reste tracée (voir
             // CompilationRestoreLog) pour audit, même dans ce cas restreint.
-            if (!songOnlyApplied && Config.get().preserveCompilationAlbum()
+            //
+            // Jamais en ré-identification forcée (2026-12-06) : les tags « compilation » du fichier y viennent justement de
+            // l'identification qu'on remet en cause. Vu en direct sur la liste des fichiers mal identifiés : Darude
+            // « Sandstorm » repartait avec l'artiste album « Brooklyn Bounce », « Feel the Beat » avec « E-Type », J. Cole
+            // « Friday Night Lights » et les Beatles « Let It Be » avec « Various Artists » — restes des anciennes
+            // compilations (fausses) de ces fichiers.
+            if (!songOnlyApplied && !forcedRun && Config.get().preserveCompilationAlbum()
                     && MetadataCache.SOURCE_TEXT.equals(lastFindTagsSource.get())) {
                 String origAlbumArtist   = readTag(fichier, FieldKey.ALBUM_ARTIST);
                 String origIsCompilation = readTag(fichier, FieldKey.IS_COMPILATION);
@@ -1270,7 +1276,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                         && folderLooksLikeCompilation(fichier, origAlbum);
                 // MB n'a pas retourné de release compilation → restaurer contexte original
                 if ((origWasCompilation || folderIsCompilation)
-                        && !origAlbum.isBlank() && !"1".equals(best.isCompilation)) {
+                        && compilationRestoreApplies(origAlbum, best.album, best.isCompilation)) {
                     // Signal structurel : ne JAMAIS reprendre l'artiste album DE CE FICHIER — ce
                     // n'est que l'un des contributeurs de la compilation (ex. "Didier Barbelivien"
                     // sur "Vendée 93"), pas l'artiste de la compilation elle-même. C'est justement
@@ -1286,10 +1292,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                         fichier.getAbsolutePath(), lastFindTagsSource.get(),
                         origAlbum, restoredAlbumArtist,
                         best.album, best.albumArtist);
-                    best.album         = origAlbum;
-                    best.albumArtist   = restoredAlbumArtist;
-                    best.isCompilation = "1";
-                    // track#, disc#, MBID, artist, title restent ceux de MB
+                    restoreCompilationAlbum(best, entry.current, origAlbum, restoredAlbumArtist);
                 }
             }
 
@@ -4095,6 +4098,38 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 throw new IllegalStateException("TagInfo." + name, e);   // nom de champ faux : une erreur de code, testée
             }
         }
+    }
+
+    static final String VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377";
+
+    /** Restauration de compilation : seulement quand la parution trouvée n'est ni une compilation ni l'album du fichier
+     *  lui-même (J. Cole « Friday Night Lights » trouvé sur « Friday Night Lights » : rien à restaurer). */
+    static boolean compilationRestoreApplies(String fileAlbum, String foundAlbum, String foundIsCompilation) {
+        if (fileAlbum == null || fileAlbum.isBlank() || "1".equals(foundIsCompilation)) return false;
+        return foundAlbum == null || foundAlbum.isBlank() || !AlbumFirst.albumNameAgrees(fileAlbum, foundAlbum);
+    }
+
+    /**
+     * Compilation restaurée : TOUT le contexte album redevient celui du fichier (comme « morceau seul »). Avant, seuls
+     * l'album et l'artiste album étaient remis : la parution, son groupe, l'artiste album (identifiant), le n° de piste et
+     * de disque restaient ceux du single ou de l'album trouvé — « 08 - Soprano » de « M6 Hits été 2021 » gardait
+     * l'identifiant de parution et la piste 1 de l'album de Soprano. Chaque piste d'une compilation pointait ainsi vers une
+     * parution différente (Navidrome et Lidarr regroupent par cet identifiant : la compilation s'éparpillait) et prenait le
+     * n° de piste d'un autre disque.
+     */
+    static void restoreCompilationAlbum(TagInfo best, TagInfo current, String album, String albumArtist) {
+        keepAlbumOfFile(best, current);
+        String was = current == null || current.albumArtist == null ? "" : current.albumArtist.trim();
+        if (!albumArtist.equalsIgnoreCase(was)) {
+            // Artiste album changé (contributeur du dossier → « Various Artists ») : son identifiant et son tri suivent.
+            boolean va = albumArtist.equalsIgnoreCase(Config.get().vaName()) || "Various Artists".equalsIgnoreCase(albumArtist);
+            best.albumArtistMbid = va ? VARIOUS_ARTISTS_MBID : "";
+            best.albumArtistSort = va ? albumArtist : "";
+        }
+        best.album         = album;
+        best.albumArtist   = albumArtist;
+        best.isCompilation = "1";
+        // artiste, titre et identifiant d'enregistrement restent ceux trouvés
     }
 
     /** Ce fichier, identifié comme {@code best}, doit-il devenir « morceau seul » (voir son appel dans processEntry) ? */
