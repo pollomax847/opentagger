@@ -46,6 +46,19 @@ public class ArtistTranslitTest {
         assertEquals("Despina Vandi", u.albumArtist);
     }
 
+    @Test public void aCreditOfSeveralArtistsIsLeftWhole() {
+        TagInfo t = new TagInfo();
+        t.artist = "西住みほ(cv.渕上舞) & 島田愛里寿(cv.竹達彩奈)"; t.artistMbid = "miho";
+        t.albumArtist = "西住みほ";
+        TagEnrichment.translateWith(t, Map.of("miho", "Miho Nishizumi")::get);
+        assertEquals("西住みほ(cv.渕上舞) & 島田愛里寿(cv.竹達彩奈)", t.artist);
+        assertEquals("西住みほ", t.albumArtist);               // pas son propre identifiant, et pas le même nom que l'artiste
+        assertEquals(false, TagEnrichment.severalArtists("Борис Гребенщиков"));
+        assertEquals(false, TagEnrichment.severalArtists("中森明菜"));
+        assertEquals(true, TagEnrichment.severalArtists("Джаро & Ханза"));
+        assertEquals(true, TagEnrichment.severalArtists("MEDUZA х Becky Hill х Goodboys"));   // х cyrillique
+    }
+
     @Test public void anUnansweredLookupChangesNothing() {
         TagInfo t = new TagInfo();
         t.artist = "中森明菜"; t.artistMbid = "akina"; t.albumArtist = "中森明菜";

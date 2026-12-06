@@ -598,10 +598,19 @@ public final class TagEnrichment {
     }
 
     private static String latinName(String name, String mbid, java.util.function.Function<String, String> latinOf) {
-        if (mbid == null || mbid.isBlank() || !hasNonLatinChars(name)) return null;
+        if (mbid == null || mbid.isBlank() || !hasNonLatinChars(name) || severalArtists(name)) return null;
         String latin;
         try { latin = latinOf.apply(mbid.trim()); } catch (RuntimeException e) { return null; }
         return latin == null || latin.isBlank() ? null : latin;
+    }
+
+    /** « 西住みほ(cv.渕上舞) & 島田愛里寿(cv.竹達彩奈) », « MEDUZA х Becky Hill х Goodboys » (х cyrillique) : plusieurs artistes crédités. L'identifiant n'est que celui du premier ;
+     *  son alias à la place de tout le crédit effacerait les autres — le nom reste tel quel. */
+    private static final java.util.regex.Pattern SEVERAL_ARTISTS = java.util.regex.Pattern.compile(
+            "(?i)\\s[&+x×хХ/]\\s|\\s(?:feat\\.?|ft\\.?|featuring|vs\\.?|with|and|et)\\s|[,、，＆&（(]|\\bcv\\.");
+
+    static boolean severalArtists(String name) {
+        return name != null && SEVERAL_ARTISTS.matcher(name).find();
     }
 
     /**
