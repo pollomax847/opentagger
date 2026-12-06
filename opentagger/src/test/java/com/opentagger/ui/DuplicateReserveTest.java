@@ -80,6 +80,16 @@ public class DuplicateReserveTest {
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle(
                 "Mark Ronson - Nothing Breaks Like a Heart (Official Video) ft. Miley Cyrus (2).mp3", "Nothing Breaks Like a Heart"));
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("M. Pokora - Les planètes (Clip officiel).mp3", "Les Planètes"));
+        // Créneau de 22:17 : une autre version dans le nom, et l'inverse (même chanson écrite autrement).
+        assertFalse(AlbumCompletionWorker.fileNameAgreesWithTitle(
+                "Merle Haggard - Things Aren't Funny Anymore [D Karaoke].mp3", "Things Aren’t Funny Anymore"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("05 Gunfight At The Ok Coral.mp3", "Gunfight at O.K. Corral"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle(
+                "26. Une Jolie Fleur (Dans Une Peau D'Vache) (Mono).mp3", "Une jolie fleur (dans une peau d’ vache)"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("68. Tonton Nestor (Album Version).mp3", "Tonton Nestor"));
+        assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("121. A L' Ombre Des Maris (Album Version).mp3", "À l’ombre des maris"));
+        assertFalse("trois mots sur quatre, pas deux sur trois",
+                AlbumCompletionWorker.fileNameAgreesWithTitle("Love Me Tender.mp3", "Love Me Do"));
         // Un nom sans titre ne contredit rien.
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("07.mp3", "Sans moi"));
         assertTrue(AlbumCompletionWorker.fileNameAgreesWithTitle("Track 05.mp3", "Sans moi"));

@@ -618,16 +618,47 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
      *  featuring ignorés des deux côtés : « (Clip officiel) », « (2) », « ft. X »). Un nom sans titre exploitable
      *  (« 07.mp3 », « Track 05 ») ne contredit rien. */
     static boolean fileNameAgreesWithTitle(String fileName, String trackTitle) {
-        String f = titleCore(filenameTitle(fileName)), t = titleCore(trackTitle);
+        String raw = filenameTitle(fileName);
+        // Une autre VERSION écrite dans le nom (« [D Karaoke] », « (Live) », « (Remix) ») que la piste n'a pas : un autre
+        // enregistrement, même si l'identification dit le contraire (vu le 2026-12-06 : « Things Aren't Funny Anymore
+        // [D Karaoke] » donné à « 40 #1 Hits »). « (Mono) », « (Album Version) », « (Clip officiel) » ne comptent pas.
+        if (com.opentagger.MatchScorer.versionAgreement(raw, trackTitle) < 1) return false;
+        String f = titleCore(raw), t = titleCore(trackTitle);
         if (f.isEmpty() || t.isEmpty() || isGenericTitle(f)) return true;
         if (f.equals(t) || (" " + f + " ").contains(" " + t + " ") || (" " + t + " ").contains(" " + f + " ")) return true;
-        return com.opentagger.TrackMatcher.titleSimilarity(f, t) >= 0.8;
+        return com.opentagger.TrackMatcher.titleSimilarity(f, t) >= 0.8 || wordsCovered(f, t);
+    }
+
+    /** Trois mots de la piste sur quatre dans le nom, à une faute près par mot : « Gunfight At The Ok Coral » /
+     *  « Gunfight at O.K. Corral ». */
+    static boolean wordsCovered(String f, String t) {
+        String[] tw = t.split(" "), fw = f.split(" ");
+        if (tw.length < 2) return false;
+        int hit = 0;
+        for (String w : tw)
+            for (String x : fw)
+                if (w.equals(x) || (w.length() >= 4 && x.length() >= 4 && oneEditApart(w, x))) { hit++; break; }
+        return hit * 4 >= tw.length * 3;
+    }
+
+    private static boolean oneEditApart(String a, String b) {
+        if (Math.abs(a.length() - b.length()) > 1) return false;
+        int i = 0, j = 0, edits = 0;
+        while (i < a.length() && j < b.length()) {
+            if (a.charAt(i) == b.charAt(j)) { i++; j++; continue; }
+            if (++edits > 1) return false;
+            if (a.length() > b.length()) i++;
+            else if (b.length() > a.length()) j++;
+            else { i++; j++; }
+        }
+        return edits + (a.length() - i) + (b.length() - j) <= 1;
     }
 
     private static String titleCore(String s) {
         if (s == null) return "";
         String t = com.opentagger.MatchScorer.withoutFeaturing(s.replaceAll("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]", " ").trim());
-        return com.opentagger.AlbumMatcher.norm(t.replace("&", " and ").replaceAll("['’‘ʼ`´]", ""));
+        // « O.K. » = « OK »
+        return com.opentagger.AlbumMatcher.norm(t.replace("&", " and ").replaceAll("['’‘ʼ`´.]", ""));
     }
 
     private static long fileSize(FileEntry e) {
