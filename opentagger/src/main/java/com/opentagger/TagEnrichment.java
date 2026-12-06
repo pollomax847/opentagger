@@ -565,23 +565,24 @@ public final class TagEnrichment {
      */
     public static void translateArtist(TagInfo ti, MusicBrainzClient mb, java.util.Map<String, String> aliasCache) {
         if (!Config.get().translateArtists()) return;
-        translateWith(ti, mbid -> {
-            String known = aliasCache.get(mbid);
+        translateWith(ti, (mbid, name) -> {
+            String key = mbid + "\u0000" + name;
+            String known = aliasCache.get(key);
             if (known != null) return known;
             String found;
-            try { found = mb.lookupArtistAlias(mbid, Config.get().translateLocales()); }
+            try { found = mb.lookupArtistAlias(mbid, Config.get().translateLocales(), name); }
             catch (Exception e) { found = null; }
-            if (found != null) aliasCache.put(mbid, found);   // un échec n'est pas retenu : réessayé au morceau suivant
+            if (found != null) aliasCache.put(key, found);   // un échec n'est pas retenu : réessayé au morceau suivant
             return found;
         });
     }
 
     /**
      * L'artiste ET l'artiste de l'album (2026-12-06 : seul le premier l'était — « Jay Chou » rangé sous « 周杰倫 »,
-     * « Despina Vandi » sous « Δέσποινα Βανδή »). {@code latinOf} : identifiant d'artiste → nom latin, "" s'il n'y en a
-     * pas, null si on ne sait pas. Le nom de tri n'est remplacé que s'il n'est pas déjà latin (« Nakamori, Akina » reste).
+     * « Despina Vandi » sous « Δέσποινα Βανδή »). {@code latinOf} : (identifiant d'artiste, nom actuel) → nom latin, ""
+     * s'il n'y en a pas ou si ce nom n'est pas celui de cet artiste, null si on ne sait pas. Le nom de tri n'est remplacé que s'il n'est pas déjà latin (« Nakamori, Akina » reste).
      */
-    static void translateWith(TagInfo ti, java.util.function.Function<String, String> latinOf) {
+    static void translateWith(TagInfo ti, java.util.function.BiFunction<String, String, String> latinOf) {
         String originalArtist = ti.artist;
         String a = latinName(ti.artist, ti.artistMbid, latinOf);
         if (a != null) {
@@ -597,10 +598,10 @@ public final class TagEnrichment {
         }
     }
 
-    private static String latinName(String name, String mbid, java.util.function.Function<String, String> latinOf) {
+    private static String latinName(String name, String mbid, java.util.function.BiFunction<String, String, String> latinOf) {
         if (mbid == null || mbid.isBlank() || !hasNonLatinChars(name) || severalArtists(name)) return null;
         String latin;
-        try { latin = latinOf.apply(mbid.trim()); } catch (RuntimeException e) { return null; }
+        try { latin = latinOf.apply(mbid.trim(), name); } catch (RuntimeException e) { return null; }
         return latin == null || latin.isBlank() ? null : latin;
     }
 

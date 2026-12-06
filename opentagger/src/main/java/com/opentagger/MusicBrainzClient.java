@@ -1627,13 +1627,18 @@ public class MusicBrainzClient {
      * priorité plutôt que de dépendre uniquement de ce repli automatique.
      */
     public String lookupArtistAlias(String artistMbid, String[] preferredLocales) throws Exception {
+        return lookupArtistAlias(artistMbid, preferredLocales, null);
+    }
+
+    /** Pareil, mais "" si {@code currentName} n'est ni le nom ni un alias de cet artiste (voir {@link #latinNameOf}). */
+    public String lookupArtistAlias(String artistMbid, String[] preferredLocales, String currentName) throws Exception {
         if (artistMbid == null || artistMbid.isBlank()) return "";
         String url = mbBaseUrl() + "/artist/" + artistMbid.trim() + "?fmt=json&inc=aliases";
         HttpResponse<String> resp = getWithRetry(url);
         // Pas de réponse (miroir occupé, réseau) : null, pour que l'appelant ne retienne pas « aucun alias » pour toute la
         // session — il réessaiera au morceau suivant de cet artiste.
         if (resp == null) return null;
-        return latinNameOf(mapper.readTree(resp.body()), preferredLocales);
+        return latinNameOf(mapper.readTree(resp.body()), preferredLocales, currentName);
     }
 
     /**
@@ -1642,8 +1647,37 @@ public class MusicBrainzClient {
      * (« Nakamori, Akina » → « Akina Nakamori ») s'il est latin. "" s'il n'y en a aucun.
      */
     static String latinNameOf(JsonNode root, String[] preferredLocales) {
+        return latinNameOf(root, preferredLocales, null);
+    }
+
+    /**
+     * Comme ci-dessus, avec deux garde-fous trouvés le 2026-12-06 en essayant sur 228 fichiers déjà enregistrés :
+     * <ul>
+     *   <li>{@code currentName} (le nom à remplacer) doit être le nom ou un alias de CET artiste. Sinon le nom et
+     *       l'identifiant du fichier ne désignent pas le même artiste (vieille identification fausse) et le nom n'est pas
+     *       touché — « Султанка » serait devenu « David Gray », « カイロ » « Fabiana Cantilo ».</li>
+     *   <li>Un nom MusicBrainz déjà latin est pris tel quel : « ジョン・リー・フッカー » → « John Lee Hooker », et non le
+     *       pseudonyme « Birmingham Sam and his Magic Guitar », premier alias « en » venu.</li>
+     * </ul>
+     */
+    static String latinNameOf(JsonNode root, String[] preferredLocales, String currentName) {
+        if (currentName != null && !currentName.isBlank() && !isNameOf(root, currentName)) return "";
+        String name = JsonText.of(root.path("name"), "").trim();
+        if (!name.isBlank() && !TagEnrichment.hasNonLatinChars(name)
+                && name.codePoints().anyMatch(cp -> Character.isLetter(cp) && cp <= 0x024F)) return name;
         String alias = latinAliasOf(root.path("aliases"), preferredLocales);
         return !alias.isBlank() ? alias : fromSortName(JsonText.of(root.path("sort-name"), ""));
+    }
+
+    /** {@code candidate} est-il le nom, le nom de tri ou un alias de cet artiste (casse, accents, espaces et ponctuation ignorés) ? */
+    static boolean isNameOf(JsonNode root, String candidate) {
+        String want = AlbumMatcher.norm(candidate).replace(" ", "");
+        if (want.isEmpty()) return false;
+        if (want.equals(AlbumMatcher.norm(JsonText.of(root.path("name"), "")).replace(" ", ""))) return true;
+        if (want.equals(AlbumMatcher.norm(JsonText.of(root.path("sort-name"), "")).replace(" ", ""))) return true;
+        for (JsonNode a : root.path("aliases"))
+            if (want.equals(AlbumMatcher.norm(JsonText.of(a.path("name"), "")).replace(" ", ""))) return true;
+        return false;
     }
 
     /** « Nakamori, Akina » → « Akina Nakamori », « Okean Elzy » tel quel ; "" si le nom de tri n'est pas en écriture latine. */

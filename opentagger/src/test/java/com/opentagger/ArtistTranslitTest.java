@@ -31,18 +31,36 @@ public class ArtistTranslitTest {
         assertEquals("", latin("{\"name\":\"배인숙\",\"sort-name\":\"배인숙\"}"));
     }
 
+    private static String latinFor(String json, String current) throws Exception {
+        return MusicBrainzClient.latinNameOf(new ObjectMapper().readTree(json), new String[] {"en"}, current);
+    }
+
+    @Test public void aNameThatIsNotThisArtistsIsNotReplaced() throws Exception {
+        // Fichier tagué « Султанка » mais portant l'identifiant de David Gray (vieille identification fausse)
+        assertEquals("", latinFor("{\"name\":\"David Gray\",\"sort-name\":\"Gray, David\",\"aliases\":[]}", "Султанка"));
+        // Le bon artiste : nom, alias ou nom de tri, espaces et ponctuation ignorés
+        assertEquals("Akina Nakamori", latinFor("{\"name\":\"中森明菜\",\"sort-name\":\"Nakamori, Akina\",\"aliases\":["
+                + "{\"name\":\"Akina Nakamori\",\"locale\":\"en\",\"primary\":true,\"type\":\"Artist name\"}]}", "中森 明菜"));
+    }
+
+    @Test public void aLatinMusicBrainzNameBeatsAPseudonymAlias() throws Exception {
+        assertEquals("John Lee Hooker", latinFor("{\"name\":\"John Lee Hooker\",\"sort-name\":\"Hooker, John Lee\",\"aliases\":["
+                + "{\"name\":\"Birmingham Sam and his Magic Guitar\",\"locale\":\"en\",\"type\":\"Artist name\"},"
+                + "{\"name\":\"ジョン・リー・フッカー\",\"locale\":\"ja\",\"type\":\"Artist name\"}]}", "ジョン・リー・フッカー"));
+    }
+
     @Test public void theAlbumArtistIsTranslatedToo() {
         TagInfo t = new TagInfo();
         t.artist = "周杰倫"; t.artistMbid = "jay"; t.artistSort = "Chou, Jay";
         t.albumArtist = "周杰倫";                               // sans identifiant propre : le même artiste
-        TagEnrichment.translateWith(t, Map.of("jay", "Jay Chou")::get);
+        TagEnrichment.translateWith(t, (id, name) -> Map.of("jay", "Jay Chou").get(id));
         assertEquals("Jay Chou", t.artist);
         assertEquals("Jay Chou", t.albumArtist);
         assertEquals("Chou, Jay", t.artistSort);               // déjà latin : gardé
         TagInfo u = new TagInfo();
         u.artist = "Despina Vandi"; u.artistMbid = "dv";
         u.albumArtist = "Δέσποινα Βανδή"; u.albumArtistMbid = "dv";
-        TagEnrichment.translateWith(u, Map.of("dv", "Despina Vandi")::get);
+        TagEnrichment.translateWith(u, (id, name) -> Map.of("dv", "Despina Vandi").get(id));
         assertEquals("Despina Vandi", u.albumArtist);
     }
 
@@ -50,7 +68,7 @@ public class ArtistTranslitTest {
         TagInfo t = new TagInfo();
         t.artist = "西住みほ(cv.渕上舞) & 島田愛里寿(cv.竹達彩奈)"; t.artistMbid = "miho";
         t.albumArtist = "西住みほ";
-        TagEnrichment.translateWith(t, Map.of("miho", "Miho Nishizumi")::get);
+        TagEnrichment.translateWith(t, (id, name) -> Map.of("miho", "Miho Nishizumi").get(id));
         assertEquals("西住みほ(cv.渕上舞) & 島田愛里寿(cv.竹達彩奈)", t.artist);
         assertEquals("西住みほ", t.albumArtist);               // pas son propre identifiant, et pas le même nom que l'artiste
         assertEquals(false, TagEnrichment.severalArtists("Борис Гребенщиков"));
@@ -62,7 +80,7 @@ public class ArtistTranslitTest {
     @Test public void anUnansweredLookupChangesNothing() {
         TagInfo t = new TagInfo();
         t.artist = "中森明菜"; t.artistMbid = "akina"; t.albumArtist = "中森明菜";
-        TagEnrichment.translateWith(t, id -> null);
+        TagEnrichment.translateWith(t, (id, name) -> null);
         assertEquals("中森明菜", t.artist);
         assertEquals("中森明菜", t.albumArtist);
     }
