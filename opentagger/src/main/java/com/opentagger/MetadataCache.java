@@ -769,7 +769,7 @@ public class MetadataCache implements AutoCloseable {
              ResultSet rs = st.executeQuery("SELECT path, mtime, size, json FROM scan_cache")) {
             while (rs.next()) {
                 try {
-                    TagInfo ti = mapper.readValue(rs.getString(4), TagInfo.class);
+                    TagInfo ti = TagReader.dropPlaceholders(mapper.readValue(rs.getString(4), TagInfo.class));
                     map.put(rs.getString(1), new ScanCacheEntry(rs.getLong(2), rs.getLong(3), ti));
                 } catch (Exception ignored) {}
             }

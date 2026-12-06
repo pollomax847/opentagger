@@ -8,7 +8,8 @@ import org.junit.Test;
 public class GenericTrackNamesTest {
 
     @Test public void bareTrackWordsAndNumberedTracksAreGeneric() {
-        for (String s : new String[]{"track", "Track", "piste", "Track 3", "track03", "Piste 12", "audiotrack", "Titre"})
+        for (String s : new String[]{"track", "Track", "piste", "Track 3", "track03", "Piste 12", "audiotrack", "Titre",
+                "音軌07", "音轨 01", "Traccia03", "Faixa 5", "Titel 12", "\\N"})
             assertTrue(s, TaggingWorker.isGenericTag(s));
     }
 

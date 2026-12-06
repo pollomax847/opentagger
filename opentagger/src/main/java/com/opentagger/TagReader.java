@@ -22,7 +22,7 @@ public final class TagReader {
     public static TagInfo read(File f) {
         // Opus/AAC/WV/APE : jaudiotagger ne sait pas les lire du tout (voir FfmpegTagIO) — inutile
         // de tenter AudioFileIO.read() en sachant qu'il va échouer.
-        if (com.opentagger.FfmpegTagIO.handles(f)) return com.opentagger.FfmpegTagIO.read(f);
+        if (com.opentagger.FfmpegTagIO.handles(f)) return dropPlaceholders(com.opentagger.FfmpegTagIO.read(f));
         TagInfo ti = new TagInfo();
         AudioFile af = null;
         try {
@@ -238,7 +238,36 @@ public final class TagReader {
     }
 
     private static String g(Tag tag, FieldKey key) {
-        try { String v = tag.getFirst(key); return v != null ? v : ""; }
+        try { String v = tag.getFirst(key); return v == null || isPlaceholder(v) ? "" : v; }
         catch (Exception e) { return ""; }
+    }
+
+    /**
+     * Valeur « vide » écrite telle quelle par un outil tiers : « \N » (le NULL d'un export de base de données) ou « (null) ».
+     * Vu le 2026-12-06 sur 18 fichiers (artiste / artiste de l'album « \N ») : affiché « \N – IN YOUR MIND » pendant le
+     * taguage, gardé comme artiste quand rien ne confirmait le fichier, et devenu « -N » dans un nom de fichier renommé.
+     */
+    public static boolean isPlaceholder(String v) {
+        if (v == null) return false;
+        String t = v.trim();
+        return t.equals("\\N") || t.equalsIgnoreCase("(null)");
+    }
+
+    private static String p(String v) { return isPlaceholder(v) ? "" : v; }
+
+    /** Mêmes valeurs vidées dans un TagInfo déjà lu (lecture ffmpeg, cache du scan écrit avant ce correctif). */
+    public static TagInfo dropPlaceholders(TagInfo ti) {
+        if (ti == null) return null;
+        ti.title = p(ti.title);
+        ti.artist = p(ti.artist);
+        ti.albumArtist = p(ti.albumArtist);
+        ti.album = p(ti.album);
+        ti.titleSort = p(ti.titleSort);
+        ti.artistSort = p(ti.artistSort);
+        ti.albumSort = p(ti.albumSort);
+        ti.albumArtistSort = p(ti.albumArtistSort);
+        ti.composer = p(ti.composer);
+        ti.genre = p(ti.genre);
+        return ti;
     }
 }

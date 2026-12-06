@@ -3117,6 +3117,16 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                             r.get(0).artist, r.get(0).title, sr.artist, sr.title));
                     return null;
                 }
+                // Shazam entend le TITRE du fichier sous un autre nom d'artiste (« The Crusaders – Street Life » entendu
+                // « Randy Crawford – Street Life (Edit) », sa chanteuse ; une reprise) et AcoustID un tout autre morceau
+                // (« Chanel – My Life ») : deux avis contre un sur le morceau, AcoustID est écarté. Jusqu'ici c'était
+                // « trois avis différents », revue manuelle. La suite (SongRec avec cette même écoute, puis le texte) décide
+                // de l'artiste.
+                if (sr != null && shazamHearsFileTitle(fn[1], existingTags.title, sr.title) && !sameTitle(sr.title, r.get(0).title)) {
+                    log(I18n.t("  ⚠ AcoustID \"%s – %s\" contredit par Shazam, qui entend le titre du fichier (\"%s – %s\") → écarté",
+                            r.get(0).artist, r.get(0).title, sr.artist, sr.title));
+                    return null;
+                }
                 // Shazam entend un TROISIÈME morceau : ni celui d'AcoustID, ni celui du fichier. Gardé jusqu'ici, AcoustID
                 // l'emportait à 100 — vu les 2026-12-05/06 sur 12 fichiers, presque tous faux (« Mood II Swing – Closer »
                 // devenu « Mighty Dub Katz – Just Another Groove », un module de relaxation de Jeffrey Jey Bartle devenu
@@ -3589,6 +3599,19 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             if (TrackMatcher.titleSimilarity(al, sa) >= 0.5 || wordsIncluded(al, sa)) return true;
         }
         return !anyArtist;   // titre identique et aucun artiste écrit dans le fichier pour le contredire
+    }
+
+    /** Shazam entend-il le titre du nom de fichier ou des tags (titre de base, sans version ni feat.) ? Un titre générique
+     *  (« Intro », « Track 03 ») ne compte pas. */
+    static boolean shazamHearsFileTitle(String fnTitle, String tagTitle, String srTitle) {
+        if (srTitle == null || srTitle.isBlank()) return false;
+        String st = coreTitle(fold(srTitle));
+        if (st.length() < 6) return false;   // « Free », « Intro » : trop courants pour départager
+        for (String t : new String[] { fnTitle, tagTitle }) {
+            if (t == null || t.isBlank() || isGenericTag(t)) continue;
+            if (TrackMatcher.titleSimilarity(coreTitle(fold(t)), st) >= 0.85) return true;
+        }
+        return false;
     }
 
     /** Minuscules sans accents, même forme Unicode des deux côtés (noms de fichiers en NFD : « méli-mélo »
@@ -4140,6 +4163,9 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                        + "unknown album")) return true;
         // Patterns "Unknown Artist_NNN", "Unknown_42", "Musique Ii"
         if (low.matches("unknown\\s?artist[_\\s]\\d+")) return true;
+        // « Piste NN » d'autres langues, collé ou non (« 音軌07 » d'un extracteur de CD chinois, « Traccia03 ») — vu le
+        // 2026-12-06 avec l'artiste « \N » sur les mêmes fichiers.
+        if (low.matches("(?:track|piste|pista|traccia|faixa|spur|titel|audiotrack|音軌|音轨|トラック|트랙)\\s*\\d{1,3}")) return true;
         if (low.matches("musique\\s+ii?")) return true;
         // Trop court pour être utile
         if (low.length() <= 2) return true;
