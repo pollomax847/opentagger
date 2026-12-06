@@ -564,17 +564,44 @@ public final class TagEnrichment {
      * TaggingWorker).
      */
     public static void translateArtist(TagInfo ti, MusicBrainzClient mb, java.util.Map<String, String> aliasCache) {
-        if (!Config.get().translateArtists() || ti.artistMbid.isBlank() || !hasNonLatinChars(ti.artist)) return;
-        try {
-            String alias = aliasCache.computeIfAbsent(ti.artistMbid, mbid -> {
-                try { return mb.lookupArtistAlias(mbid, Config.get().translateLocales()); }
-                catch (Exception e) { return ""; }
-            });
-            if (!alias.isBlank()) {
-                ti.artist     = alias;
-                ti.artistSort = alias;
-            }
-        } catch (Exception ignored) {}
+        if (!Config.get().translateArtists()) return;
+        translateWith(ti, mbid -> {
+            String known = aliasCache.get(mbid);
+            if (known != null) return known;
+            String found;
+            try { found = mb.lookupArtistAlias(mbid, Config.get().translateLocales()); }
+            catch (Exception e) { found = null; }
+            if (found != null) aliasCache.put(mbid, found);   // un échec n'est pas retenu : réessayé au morceau suivant
+            return found;
+        });
+    }
+
+    /**
+     * L'artiste ET l'artiste de l'album (2026-12-06 : seul le premier l'était — « Jay Chou » rangé sous « 周杰倫 »,
+     * « Despina Vandi » sous « Δέσποινα Βανδή »). {@code latinOf} : identifiant d'artiste → nom latin, "" s'il n'y en a
+     * pas, null si on ne sait pas. Le nom de tri n'est remplacé que s'il n'est pas déjà latin (« Nakamori, Akina » reste).
+     */
+    static void translateWith(TagInfo ti, java.util.function.Function<String, String> latinOf) {
+        String originalArtist = ti.artist;
+        String a = latinName(ti.artist, ti.artistMbid, latinOf);
+        if (a != null) {
+            ti.artist = a;
+            if (ti.artistSort.isBlank() || hasNonLatinChars(ti.artistSort)) ti.artistSort = a;
+        }
+        String albumMbid = !ti.albumArtistMbid.isBlank() ? ti.albumArtistMbid
+                : (ti.albumArtist.equals(originalArtist) ? ti.artistMbid : "");
+        String b = latinName(ti.albumArtist, albumMbid, latinOf);
+        if (b != null) {
+            ti.albumArtist = b;
+            if (ti.albumArtistSort.isBlank() || hasNonLatinChars(ti.albumArtistSort)) ti.albumArtistSort = b;
+        }
+    }
+
+    private static String latinName(String name, String mbid, java.util.function.Function<String, String> latinOf) {
+        if (mbid == null || mbid.isBlank() || !hasNonLatinChars(name)) return null;
+        String latin;
+        try { latin = latinOf.apply(mbid.trim()); } catch (RuntimeException e) { return null; }
+        return latin == null || latin.isBlank() ? null : latin;
     }
 
     /**

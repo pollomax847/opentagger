@@ -1630,9 +1630,33 @@ public class MusicBrainzClient {
         if (artistMbid == null || artistMbid.isBlank()) return "";
         String url = mbBaseUrl() + "/artist/" + artistMbid.trim() + "?fmt=json&inc=aliases";
         HttpResponse<String> resp = getWithRetry(url);
-        if (resp == null) return "";
-        JsonNode root = mapper.readTree(resp.body());
-        JsonNode aliases = root.path("aliases");
+        // Pas de réponse (miroir occupé, réseau) : null, pour que l'appelant ne retienne pas « aucun alias » pour toute la
+        // session — il réessaiera au morceau suivant de cet artiste.
+        if (resp == null) return null;
+        return latinNameOf(mapper.readTree(resp.body()), preferredLocales);
+    }
+
+    /**
+     * Le nom latin d'un artiste MusicBrainz (réponse {@code /artist/<id>?inc=aliases}) : un alias dans les locales voulues,
+     * sinon « en », sinon tout alias « Artist name » latin, sinon — comme Picard — le nom de tri retourné
+     * (« Nakamori, Akina » → « Akina Nakamori ») s'il est latin. "" s'il n'y en a aucun.
+     */
+    static String latinNameOf(JsonNode root, String[] preferredLocales) {
+        String alias = latinAliasOf(root.path("aliases"), preferredLocales);
+        return !alias.isBlank() ? alias : fromSortName(JsonText.of(root.path("sort-name"), ""));
+    }
+
+    /** « Nakamori, Akina » → « Akina Nakamori », « Okean Elzy » tel quel ; "" si le nom de tri n'est pas en écriture latine. */
+    static String fromSortName(String sort) {
+        if (sort == null || sort.isBlank() || TagEnrichment.hasNonLatinChars(sort)
+                || sort.codePoints().noneMatch(cp -> Character.isLetter(cp) && cp <= 0x024F)) return "";
+        String s = sort.trim();
+        int c = s.indexOf(", ");
+        if (c > 0 && s.indexOf(", ", c + 2) < 0) return (s.substring(c + 2) + " " + s.substring(0, c)).trim();
+        return s;
+    }
+
+    private static String latinAliasOf(JsonNode aliases, String[] preferredLocales) {
         if (!aliases.isArray() || aliases.isEmpty()) return "";
 
         java.util.List<String> locales = (preferredLocales == null || preferredLocales.length == 0)

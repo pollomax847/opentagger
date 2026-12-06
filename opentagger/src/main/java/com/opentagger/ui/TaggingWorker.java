@@ -1337,10 +1337,12 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             }
 
             // ── Translittération artiste (si nom non-Latin et option activée) ──────
-            String artistBeforeTranslit = best.artist;
+            String artistBeforeTranslit = best.artist, albumArtistBeforeTranslit = best.albumArtist;
             TagEnrichment.translateArtist(best, mb, aliasCache);
             if (!best.artist.equals(artistBeforeTranslit))
                 log(I18n.t("  translit: %s → %s", artistBeforeTranslit, best.artist));
+            if (!best.albumArtist.equals(albumArtistBeforeTranslit))
+                log(I18n.t("  translit (artiste de l'album) : %s → %s", albumArtistBeforeTranslit, best.albumArtist));
 
             log(I18n.t("  lyrics..."));
             NowTagging.stage(NowTagging.Stage.LYRICS);
