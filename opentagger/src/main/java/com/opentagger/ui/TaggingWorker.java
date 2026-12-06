@@ -2565,6 +2565,19 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             }
         }
 
+        // Titre sans artiste, alors que Shazam a entendu CE titre et n'a été écarté plus haut que pour la durée : son artiste sert
+        // à la recherche. Vu le 2026-12-06 en ré-identification forcée : « 08 I Get Lonely.mp3 » (146 s, Shazam et AcoustID :
+        // Janet Jackson) cherché par le titre seul → « BloodKin & William Tonks – I Get Lonely », un concert de 2007, à 100.
+        if (!nonLatinInput && artist.isBlank() && !title.isBlank()) {
+            var heard = shazamHeard.get();
+            if (heard != null && heard.getKey().equals(fichier) && !heard.getValue().artist.isBlank()
+                    && TrackMatcher.titleSimilarity(coreTitle(title.toLowerCase()),
+                            coreTitle(heard.getValue().title.toLowerCase())) >= 0.85) {
+                artist = cleanSearchTerm(heard.getValue().artist);
+                log(I18n.t("  artiste←Shazam (même titre entendu) : '%s'", artist));
+            }
+        }
+
         if (artist.isBlank() && title.isBlank() && !nonLatinInput) {
             log(I18n.t("  → rien à chercher"));
             return List.of();
@@ -2600,6 +2613,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 log(I18n.t("  MB search → %s résultat(s)%s", exact.size(),
                     exact.isEmpty() ? "" : I18n.t(" meilleur score=%s", exact.get(0).score)));
                 if (!exact.isEmpty()) cache.putRecordingSearch(hash, mb.lastRawJson());
+            }
+            if (artist.isBlank() && !exact.isEmpty()) {
+                exact = capTitleOnly(exact, existingAlbum);
+                if (exact.get(0).score < seuil) log(I18n.t("  titre seul, sans artiste : note plafonnée à %s (à vérifier)", exact.get(0).score));
             }
             if (!exact.isEmpty() && exact.get(0).score >= seuil) return exact;
 
@@ -2846,7 +2863,15 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // autres méthodes. Source dédiée (SOURCE_UNVERIFIED_TAGS, pas SOURCE_TEXT) pour que
         // processEntry() puisse l'exempter du seuil de score habituel (voir plus bas) sans
         // affaiblir ce seuil pour les vraies recherches texte MB.
-        if (results.isEmpty() && !nonLatinInput && !listenFirst && Config.get().trustReadableTagsFallback()) {
+        // Ré-identification forcée : artist/title ci-dessus viennent du NOM DE FICHIER (les tags sont ignorés exprès), ce repli
+        // aurait donc écrit à la place des tags actuels une identité devinée — vu le 2026-12-06 : « 01. Dj Abdel – Intro (à
+        // L'ancienne - Hors-Série Vol.1) » devenu l'artiste « Intro (à L'ancienne », titre « Hors-Série Vol ». Rien n'étant
+        // confirmé, le fichier garde ses tags (SKIPPED ; laissé en place pour une demande reidentify_request.txt). Sans tags
+        // du tout, le nom de fichier reste la seule piste, comme pour un fichier ordinaire.
+        boolean forcedWithTags = forceReidentify && existingTags != null
+                && (!existingTags.artist.isBlank() || !existingTags.title.isBlank());
+        if (results.isEmpty() && forcedWithTags) log(I18n.t("  ré-identification forcée non confirmée → tags actuels gardés"));
+        if (results.isEmpty() && !nonLatinInput && !listenFirst && !forcedWithTags && Config.get().trustReadableTagsFallback()) {
             // URL YouTube dans le commentaire, même repli que pour les mixs DJ (voir étape 0.8) —
             // ici aussi essayée en premier, elle peut rescaper un fichier même si artist/title
             // locaux sont vides/génériques (le titre de la vidéo suffit alors à lui seul).
@@ -3458,6 +3483,22 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** Recherche par le titre seul (aucun artiste connu) : MusicBrainz rend n'importe quel enregistrement de ce titre avec la note
+     *  100. Vu le 2026-12-06 : « I Get Lonely » → BloodKin & William Tonks (concert de 2007) au lieu de Janet Jackson, « Body
+     *  Music » → Montel au lieu de The Strikers. Sans un album qui concorde, la note est plafonnée à 50 : revue manuelle,
+     *  jamais d'enregistrement automatique. Les résultats confirmés par l'album passent devant. */
+    static List<TagInfo> capTitleOnly(List<TagInfo> results, String albumHint) {
+        String hint = albumHint == null ? "" : albumHint.trim().toLowerCase();
+        List<TagInfo> out = new ArrayList<>(results);
+        for (TagInfo t : out) {
+            boolean albumAgrees = !hint.isEmpty() && t.album != null && !t.album.isBlank()
+                    && TrackMatcher.titleSimilarity(t.album.toLowerCase(), hint) >= 0.85;
+            if (!albumAgrees && t.score > 50) t.score = 50;
+        }
+        out.sort(java.util.Comparator.comparingInt((TagInfo t) -> t.score).reversed());
+        return out;
     }
 
     /** Partie « titre » d'un titre : sans ce qui est entre parenthèses/crochets (remix, feat., version),
