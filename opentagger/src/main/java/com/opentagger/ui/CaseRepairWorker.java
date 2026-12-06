@@ -223,15 +223,10 @@ final class CaseRepairWorker implements Runnable {
         }
     }
 
-    private static final java.util.regex.Pattern MBID =
-            java.util.regex.Pattern.compile("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
-
     private static void add(ResultSet rs, Set<String> lower, Set<String> prefixes, Map<String, List<Item>> into,
                             Set<String> done, String tag) throws Exception {
         String rel = nz(rs.getString(2));
-        // Seulement un identifiant MusicBrainz : vu le 2026-12-06, un ancien enregistrement du cache portait « 103127 »
-        // (identifiant Discogs) — MB HTTP 400 à chaque passage, jamais marqué fait, redemandé à chaque démarrage.
-        if (!MBID.matcher(rel).matches() || done.contains(tag + rel)) return;
+        if (rel.isBlank() || done.contains(tag + rel)) return;
         CaseRepair.Fields cur = new CaseRepair.Fields(nz(rs.getString(5)), nz(rs.getString(6)), nz(rs.getString(7)), nz(rs.getString(8)));
         // Seulement ce qui a pu sortir de l'ancienne capitalisation : les quatre champs doivent en avoir la forme.
         for (String v : new String[]{ cur.title(), cur.artist(), cur.album(), cur.albumArtist() })
