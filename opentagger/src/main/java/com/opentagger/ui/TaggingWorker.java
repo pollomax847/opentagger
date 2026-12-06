@@ -1684,7 +1684,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             } catch (Exception e) {
                 hits = null;
             }
-            fps.add(new com.opentagger.AlbumVote.FileFp(t.id(), t.durationSec(), t.trackNo(), t.discNo(), hits, t.title()));
+            fps.add(new com.opentagger.AlbumVote.FileFp(t.id(), t.durationSec(), t.trackNo(), t.discNo(), hits));
             if (!com.opentagger.AlbumVote.canStillWin(fps, n)) {
                 log(I18n.t("  Album entier — « %s » : les empreintes des fichiers ne désignent pas une même parution", hints.album()));
                 return null;
@@ -2387,7 +2387,11 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                             ? mb.parseFromCache(qaCached, qaArtist, qaTitle)
                             : mb.searchRecording(qaArtist, qaTitle);
                     if (qaCached == null && !qaResults.isEmpty()) cache.putRecordingSearch(qaHash, mb.lastRawJson());
-                    if (!qaResults.isEmpty() && qaResults.get(0).score >= Config.get().skipSongRecMinScore()) {
+                    if (!qaResults.isEmpty() && qaResults.get(0).score >= Config.get().skipSongRecMinScore()
+                            && fastTextLengthDisagrees(existingTags.durationSec, qaResults.get(0).mbDurationSec)) {
+                        log(I18n.t("  MB texte rapide écarté : « %s – %s » dure %ds, le fichier %ds → vérification audio",
+                                qaResults.get(0).artist, qaResults.get(0).title, qaResults.get(0).mbDurationSec, existingTags.durationSec));
+                    } else if (!qaResults.isEmpty() && qaResults.get(0).score >= Config.get().skipSongRecMinScore()) {
                         log(I18n.t("  MB texte rapide (confiant, score=%s) → SongRec sauté : %s – %s",
                                 qaResults.get(0).score, qaResults.get(0).artist, qaResults.get(0).title));
                         return qaResults;
@@ -3355,6 +3359,19 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         if (heard.artist.isBlank() || heard.title.isBlank()) return false;
         return com.opentagger.AudioTagAudit.artistSimilarity(heard.artist, acoustIdResult.artist) < 0.6
             && com.opentagger.AudioTagAudit.titleSimilarity(heard.title, acoustIdResult.title) < 0.6;
+    }
+
+    /**
+     * Le raccourci « MB texte rapide » saute toute écoute : il n'est pris que si l'enregistrement trouvé a la durée du fichier
+     * (±15 s, ou ±7 % pour un long morceau). Vu le 2026-12-06 : « De Palmas – 08 – La plaine » (292 s) donné « La Plaine »
+     * (238 s) à 100 sur la foi de ses tags, alors que son empreinte et sa durée sont celles de « Donneurs de leçons » (291 s) —
+     * le nom venait d'un catalogue numérique (Apple, Deezer) qui intervertit les titres de cet album par rapport au CD.
+     * Au-delà, l'empreinte décide. {@link com.opentagger.model.FileEntry#isDurationMismatch} est trop large ici (+50 %
+     * toléré pour les versions longues) : elle juge un fichier déjà identifié, pas un raccourci sans écoute.
+     */
+    static boolean fastTextLengthDisagrees(int fileSec, int mbSec) {
+        if (fileSec <= 0 || mbSec <= 0) return false;
+        return Math.abs(fileSec - mbSec) > Math.max(15, mbSec * 0.07);
     }
 
     static boolean contradictsInput(String fnArtist, String fnTitle, String tagArtist, String tagTitle,

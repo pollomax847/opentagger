@@ -22,8 +22,7 @@ import java.util.Set;
  *   <li>une piste dont l'enregistrement est l'un de ceux que l'empreinte du fichier désigne ;</li>
  *   <li>dont le titre ressemble à celui qu'AcoustID donne pour cet enregistrement (un identifiant MusicBrainz fusionné ou
  *       mal relié ne suffit pas) ;</li>
- *   <li>à ±10 s de la durée du fichier (la tolérance de SongKong ; au-delà, ce n'est pas la même version) ;</li>
- *   <li>que le titre du fichier ne désigne pas une AUTRE piste de la même parution ({@link #nameNamesAnotherTrack}).</li>
+ *   <li>à ±10 s de la durée du fichier (la tolérance de SongKong ; au-delà, ce n'est pas la même version).</li>
  * </ul>
  * La parution doit encore expliquer plus de la moitié du dossier APRÈS ce contrôle ; les fichiers sans piste suivent la
  * recherche chanson par chanson.
@@ -32,15 +31,8 @@ public final class AlbumVote {
 
     private AlbumVote() {}
 
-    /**
-     * Un fichier du dossier et ce que son empreinte désigne ({@code hits == null} : pas d'empreinte, ne vote pas) ;
-     * {@code title} = le titre que porte le fichier (tags), ou {@code null}.
-     */
-    public record FileFp(String id, int durationSec, int trackNo, int discNo, List<AcoustIdClient.ReleaseHit> hits, String title) {
-        public FileFp(String id, int durationSec, int trackNo, int discNo, List<AcoustIdClient.ReleaseHit> hits) {
-            this(id, durationSec, trackNo, discNo, hits, null);
-        }
-    }
+    /** Un fichier du dossier et ce que son empreinte désigne ({@code hits == null} : pas d'empreinte, ne vote pas). */
+    public record FileFp(String id, int durationSec, int trackNo, int discNo, List<AcoustIdClient.ReleaseHit> hits) {}
 
     /** Une parution et le nombre de fichiers différents qui la désignent. */
     public record Tally(String releaseId, String title, int files, int trackCount) {}
@@ -117,7 +109,6 @@ public final class AlbumVote {
                 String fpTitle = titleByRecording.get(rec);
                 if (fpTitle != null && !fpTitle.isBlank() && t.title() != null && !t.title().isBlank()
                         && MatchScorer.titleScore(fpTitle, t.title()) < TITLE_AGREEMENT) continue;
-                if (nameNamesAnotherTrack(f.title(), t, tl.tracks())) continue;
                 int len = t.lengthMs() / 1000;
                 int gap = f.durationSec() > 0 && len > 0 ? Math.abs(f.durationSec() - len) : 0;
                 if (gap > DURATION_TOLERANCE_SEC) continue;
@@ -135,35 +126,6 @@ public final class AlbumVote {
             used.add(p.track());
         }
         return out;
-    }
-
-    /**
-     * Le titre du fichier désigne nettement une AUTRE piste de cette même parution que {@code t}. Ce n'est plus un nom faux ou
-     * absent (ce pour quoi le vote existe) mais une contradiction : le vote ne tranche pas, le fichier suit la recherche
-     * chanson par chanson, où Shazam départage l'empreinte et le nom. Vu le 2026-12-06 : « De Palmas – 08 – La plaine »
-     * (292 s), empreinte reliée à « Donneurs de leçons » (291 s) de la même parution, Shazam entendant « La plaine » à trois
-     * endroits — et de même « Johnny and Joe » donné « Laisse‐moi te dire », « Mary Jane » donné « La Seule qui sait ».
-     */
-    static boolean nameNamesAnotherTrack(String fileTitle, MusicBrainzClient.ReleaseTrack t, List<MusicBrainzClient.ReleaseTrack> tracks) {
-        if (!AlbumFirst.usableTitle(fileTitle) || t.title() == null || t.title().isBlank()) return false;
-        if (sameTitle(fileTitle, t.title())) return false;
-        for (MusicBrainzClient.ReleaseTrack u : tracks) {
-            if (u == t || u.title() == null || u.title().isBlank()) continue;
-            if (sameTitle(fileTitle, u.title())) return true;
-        }
-        return false;
-    }
-
-    /** « Johnny and Joe » = « Johnny & Joe » : la ressemblance des titres, « & » lu comme « and » / « et ». */
-    private static boolean sameTitle(String a, String b) {
-        return AlbumMatcher.titleSimilarity(a, b) >= AlbumFirst.TITLE_EVIDENCE_SIMILARITY
-                || AlbumMatcher.titleSimilarity(ampersand(a), ampersand(b)) >= AlbumFirst.TITLE_EVIDENCE_SIMILARITY;
-    }
-
-    private static final java.util.regex.Pattern AND_WORD = java.util.regex.Pattern.compile("(?i)\\s+(?:and|et|und)\\s+");
-
-    private static String ampersand(String s) {
-        return AND_WORD.matcher(s.replace("&", " & ")).replaceAll(" & ").replaceAll("\\s+", " ").trim();
     }
 
     /**
