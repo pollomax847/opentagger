@@ -3052,7 +3052,11 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // (deux signaux indépendants contre un), AcoustID est écarté et la suite de la cascade (SongRec avec cette même écoute,
         // puis le texte) identifie le fichier. S'il entend le morceau d'AcoustID (fichier mal nommé, le cas le plus courant),
         // autre chose ou rien, AcoustID est gardé. Sans durée MusicBrainz, processEntry() met déjà ce cas en revue manuelle.
-        if (r.get(0).mbDurationSec > 0) {
+        // Pas de seconde écoute pour un format long dont l'enregistrement AcoustID a la MÊME durée : Shazam n'en écoute que
+        // quelques secondes, il entend forcément UN des morceaux du mix — et le nom du fichier vient souvent de lui
+        // (songrec-rename). Vu le 2026-12-06 : un fichier de 75:50 nommé « Renato Zero – Nei giardini che nessuno sa »,
+        // empreinte « Gareth Emery – Electric for Life: Ibiza (full continuous mix, pt. 1) » (MusicBrainz 75:50).
+        if (r.get(0).mbDurationSec > 0 && shazamCanJudge(existingTags.durationSec, r.get(0).mbDurationSec)) {
             String[] fn = parseFilename(fichier);
             if (contradictsInput(fn[0], fn[1], existingTags.artist, existingTags.title, r.get(0).artist, r.get(0).title)) {
                 TagInfo sr = shazamSecondOpinion(fichier);
@@ -3340,6 +3344,12 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     /** Vrai si le candidat n'a AUCUN rapport avec l'entrée (nom de fichier et tags) : artiste de
      *  référence ET titre de référence disponibles (non génériques), et tous deux très éloignés du
      *  candidat. Sans référence exploitable des deux côtés → faux (rien ne permet de contredire). */
+    /** Un extrait Shazam peut-il départager ce résultat AcoustID ? Non pour un format long dont l'enregistrement a la même
+     *  durée que le fichier : l'extrait tombe sur un des morceaux du mix. */
+    static boolean shazamCanJudge(int fileSec, int mbSec) {
+        return !(fileSec >= Config.get().djMixMinDurationSec() && sameLongLength(fileSec, mbSec));
+    }
+
     /** Shazam a-t-il entendu un autre morceau que le résultat AcoustID (artiste ET titre sans rapport) ? */
     static boolean disputes(TagInfo heard, TagInfo acoustIdResult) {
         if (heard.artist.isBlank() || heard.title.isBlank()) return false;

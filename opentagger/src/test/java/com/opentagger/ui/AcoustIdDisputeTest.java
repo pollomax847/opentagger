@@ -40,4 +40,10 @@ public class AcoustIdDisputeTest {
                 t("Aim feat. Kate Rogers", "Sail (Rae & Christian remix)")));
         assertFalse(TaggingWorker.disputes(t("Rune RK", "Calabria (Firebeatz Remix)"), t("Kaner", "Calabria")));
     }
+
+    @Test public void aShazamExcerptCannotJudgeALongRecordingOfTheSameLength() {
+        assertFalse("75:50 contre 75:50 (Gareth Emery, mix continu)", TaggingWorker.shazamCanJudge(4550, 4550));
+        assertTrue("morceau de 3 min", TaggingWorker.shazamCanJudge(190, 192));
+        assertTrue("format long d'une autre durée", TaggingWorker.shazamCanJudge(4550, 3000));
+    }
 }
