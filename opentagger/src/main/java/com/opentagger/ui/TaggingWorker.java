@@ -1684,7 +1684,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             } catch (Exception e) {
                 hits = null;
             }
-            fps.add(new com.opentagger.AlbumVote.FileFp(t.id(), t.durationSec(), t.trackNo(), t.discNo(), hits));
+            fps.add(new com.opentagger.AlbumVote.FileFp(t.id(), t.durationSec(), t.trackNo(), t.discNo(), hits, t.title()));
             if (!com.opentagger.AlbumVote.canStillWin(fps, n)) {
                 log(I18n.t("  Album entier — « %s » : les empreintes des fichiers ne désignent pas une même parution", hints.album()));
                 return null;

@@ -77,6 +77,37 @@ public class AlbumVoteTest {
         assertTrue(m.isEmpty());
     }
 
+    /** Vu le 2026-12-06 : « Les Lois de la nature » de De Palmas, chaque empreinte reliée à la piste VOISINE de celle que le
+     *  fichier nomme (même durée), Shazam donnant raison au nom. Le vote ne doit pas trancher. */
+    @Test public void aFileWhoseNameIsAnotherTrackOfTheSameReleaseIsNotAssigned() throws Exception {
+        String[][] rel = {{"3", "Mary Jane", "246"}, {"4", "La Seule qui sait", "247"}, {"6", "Laisse‐moi te dire", "255"},
+                {"7", "Johnny & Joe", "249"}, {"8", "Donneurs de leçons", "291"}, {"9", "La Plaine", "238"}};
+        List<MusicBrainzClient.ReleaseTrack> t = new ArrayList<>();
+        for (String[] r : rel)
+            t.add(new MusicBrainzClient.ReleaseTrack(1, Integer.parseInt(r[0]), 12, r[1], "Gérald de Palmas", "rec-" + r[0],
+                    Integer.parseInt(r[2]) * 1000, "", "", ""));
+        MusicBrainzClient.ReleaseTracklist lois = new MusicBrainzClient.ReleaseTracklist("lois", "Les Lois de la nature",
+                "Gérald de Palmas", "", "1997", "", false, t, "", "", "Official", "", "", "", "", "", "1997", null);
+        java.util.function.BiFunction<String, String, AcoustIdClient.ReleaseHit> hit = (no, title) ->
+                new AcoustIdClient.ReleaseHit("rec-" + no, title, "lois", "Les Lois de la nature", 1, Integer.parseInt(no), 12);
+        List<AlbumVote.FileFp> files = List.of(
+                new AlbumVote.FileFp("04", 248, 0, 0, List.of(hit.apply("4", "La Seule qui sait")), "Mary Jane"),
+                new AlbumVote.FileFp("06", 255, 0, 0, List.of(hit.apply("6", "Laisse‐moi te dire")), "Johnny and Joe"),
+                new AlbumVote.FileFp("08", 292, 0, 0, List.of(hit.apply("8", "Donneurs de leçons")), "La plaine"));
+        assertTrue(AlbumVote.assign(files, lois).isEmpty());
+        assertNull(AlbumVote.decide(files, 3, "Les lois de la nature", lookup(Map.of("lois", lois))));
+    }
+
+    @Test public void aWrongNameThatIsNoTrackOfTheReleaseDoesNotStopTheVote() {
+        // Le vote existe pour les noms faux : un titre qui ne désigne AUCUNE piste de la parution ne l'arrête pas.
+        List<AlbumVote.FileFp> files = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            AlbumVote.FileFp f = file(i, SECS[i]);
+            files.add(new AlbumVote.FileFp(f.id(), f.durationSec(), 0, 0, f.hits(), i == 2 ? "Piste inconnue du disque" : TITLES[i]));
+        }
+        assertEquals(6, AlbumVote.assign(files, album("alb", "Le disque")).size());
+    }
+
     @Test public void theVoteStopsAsSoonAsAMajorityIsOutOfReach() {
         List<AlbumVote.FileFp> done = new ArrayList<>();
         done.add(new AlbumVote.FileFp("a", 200, 0, 0, List.of()));
