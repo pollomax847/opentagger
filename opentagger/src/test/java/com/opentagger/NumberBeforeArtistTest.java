@@ -41,6 +41,15 @@ public class NumberBeforeArtistTest {
         TagInfo t = fromName("113 - Banlieue.mp3", tags("", "", "", ""));
         assertEquals("113", t.artist);
         assertEquals("Banlieue", t.title);
+        TagInfo w = fromName("1-01 - Wale - Bad.mp3", tags("", "", "", ""));
+        assertEquals("Wale", w.artist);
+        assertEquals("Bad", w.title);
+        assertEquals("01", w.track);
+        TagInfo g = fromName("54-40 - Ocean Pearl.mp3", tags("", "", "", ""));
+        assertEquals("54-40", g.artist);
+        TagInfo d = fromName("1-07 - Ocean Pearl.mp3", tags("", "", "", ""));
+        assertEquals("", d.artist);
+        assertEquals("07", d.track);
         TagInfo u = fromName("01 - 113 - Au summum.mp3", tags("", "", "", ""));
         assertEquals("113", u.artist);
         assertEquals("Au Summum", u.title);
@@ -53,6 +62,10 @@ public class NumberBeforeArtistTest {
         assertEquals("Atlas Touch", t.albumArtist);
         TagInfo u = fromName("0047. Jean Schultheis - Confidence pour confidence.mp3", tags("", "", "", ""));
         assertEquals("Jean Schultheis", u.artist);
+        TagInfo fuzzy = tags("2573. Eddy Gross", "2573. Eddy Gross", "", "Duhkha");
+        fuzzy.artistMbid = "5cd668b6-0000-0000-0000-000000000000";
+        LocalCorrector.removeNumberBeforeArtist(fuzzy);
+        assertEquals("Eddy Gross", fuzzy.artist);
     }
 
     @Test public void anArtistThatIsReallyTheAlbumNameTakesTheAlbumArtist() {
@@ -62,7 +75,7 @@ public class NumberBeforeArtistTest {
     }
 
     @Test public void realNamesWithDigitsAndMusicBrainzArtistsAreLeftAlone() {
-        for (String name : new String[] {"113", "2Pac", "50 Cent", "13 Organisé", "10.kret", "1, 2, 3, Soleils", "702"}) {
+        for (String name : new String[] {"113", "2Pac", "50 Cent", "13 Organisé", "10.kret", "1, 2, 3, Soleils", "702", "54-40", "16-17"}) {
             TagInfo t = tags(name, "", "", "x");
             LocalCorrector.removeNumberBeforeArtist(t);
             assertEquals(name, t.artist);

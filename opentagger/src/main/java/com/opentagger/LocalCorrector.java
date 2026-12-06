@@ -32,7 +32,12 @@ public class LocalCorrector {
     // Patterns d'extraction depuis le nom de fichier
     // Le préfixe disque-piste optionnel ("1-01 - ...") est absorbé AVANT le numéro de piste
     // capturé : sans ça, "1-01 - Wale - Bad.mp3" donnait piste="1", artiste="01", titre="Wale - Bad".
-    private static final Pattern FILE_TRACK_ARTIST_TITLE = Pattern.compile("^(?:\\d{1,2}-)?(\\d{1,3})\\s*[-–.]\\s*(.+?)\\s*[-–]\\s*(.+)$");
+    // Disque sur UN chiffre, et un tiret collé au numéro ne peut pas être suivi d'un chiffre : « 54-40 - Ocean Pearl » est le
+    // groupe 54-40 (ni le disque 54 piste 40, ni la piste 54 de l'artiste « 40 ») ; « 01 - 113 - Au summum » reste 113.
+    private static final Pattern FILE_TRACK_ARTIST_TITLE = Pattern.compile(
+            "^(?:\\d-)?(\\d{1,3})(?:\\s*\\.\\s*|\\s+[-–]\\s*|[-–]\\s+|[-–](?=\\D))(.+?)\\s*[-–]\\s*(.+)$");
+    // Le tiret ENTOURÉ d'espaces d'abord (« 54-40 - Ocean Pearl »), sinon le premier tiret venu.
+    private static final Pattern FILE_ARTIST_TITLE_SPACED = Pattern.compile("^(.+?)\\s+[-–]\\s+(.+)$");
     private static final Pattern FILE_ARTIST_TITLE       = Pattern.compile("^(.+?)\\s*[-–]\\s*(.+)$");
 
     private Set<String>  genreList       = new LinkedHashSet<>();
@@ -86,11 +91,12 @@ public class LocalCorrector {
 
         // Essai "Artiste - Titre" — sauf « 09 - working » : « 09 » est le numéro de piste, pas l'artiste (vu le 2026-12-06 :
         // 12 morceaux de compilations crédités « 09 », « 16 », « 04 »… à la place de Tate McRae & Khalid, Grandaddy…).
-        m = FILE_ARTIST_TITLE.matcher(nom);
+        m = FILE_ARTIST_TITLE_SPACED.matcher(nom);
+        if (!m.matches()) m = FILE_ARTIST_TITLE.matcher(nom);
         if (m.matches()) {
             String first = m.group(1).trim();
             if (isTrackNumber(first)) {
-                if (info.track.isBlank()) info.track = first.replaceFirst("^\\d{1,2}-", "");
+                if (info.track.isBlank()) info.track = first.replaceFirst("^\\d-", "");
             } else if (info.artist.isBlank()) {
                 info.artist = titleCase(first);
             }
@@ -102,8 +108,9 @@ public class LocalCorrector {
 
     /** « 0047. », « 12. » : numéro de liste suivi d'un point et d'une espace. */
     private static final Pattern LIST_NUMBER = Pattern.compile("^\\d{1,4}\\.\\s+(?=\\S)");
-    /** « 09 », « 7 », « 1-01 », « 003 » : un numéro de piste (1 ou 2 chiffres, ou commençant par 0), pas « 113 » ni « 702 ». */
-    private static final Pattern TRACK_NUMBER = Pattern.compile("^(?:\\d{1,2}-)?(?:\\d{1,2}|0\\d{1,3})$");
+    /** « 09 », « 7 », « 1-01 », « 003 » : un numéro de piste (1 ou 2 chiffres, ou commençant par 0), pas « 113 », « 702 »
+     *  ni « 54-40 » (un groupe canadien : le numéro de disque n'a qu'un chiffre). */
+    private static final Pattern TRACK_NUMBER = Pattern.compile("^(?:\\d-)?(?:\\d{1,2}|0\\d{1,3})$");
 
     static boolean isTrackNumber(String s) {
         return s != null && TRACK_NUMBER.matcher(s.trim()).matches();
@@ -117,14 +124,15 @@ public class LocalCorrector {
      *   <li>« 09 » seul (un numéro de piste) → rien ;</li>
      *   <li>« 1964 - Olympia 64 », identique au nom de l'album, avec « Johnny Hallyday » en artiste de l'album → ce dernier.</li>
      * </ul>
-     * Les vrais noms à chiffres (« 113 », « 2Pac », « 50 Cent », « 13 Organisé ») ne bougent pas, et un artiste trouvé sur
-     * MusicBrainz n'est jamais touché.
+     * Les vrais noms à chiffres (« 113 », « 2Pac », « 50 Cent », « 13 Organisé », « 54-40 ») ne bougent pas, et un artiste
+     * trouvé sur MusicBrainz ne perd que le numéro de liste.
      */
     public static void removeNumberBeforeArtist(TagInfo info) {
-        if (info.artistMbid != null && !info.artistMbid.isBlank()) return;
+        // Le numéro de liste part toujours : aucun nom MusicBrainz ne commence par « 2573. », et d'anciennes versions
+        // rattachaient à « 2573. Eddy Gross » un identifiant trouvé par recherche floue.
         info.artist = LIST_NUMBER.matcher(info.artist).replaceFirst("").trim();
-        if (info.albumArtistMbid == null || info.albumArtistMbid.isBlank())
-            info.albumArtist = LIST_NUMBER.matcher(info.albumArtist).replaceFirst("").trim();
+        info.albumArtist = LIST_NUMBER.matcher(info.albumArtist).replaceFirst("").trim();
+        if (info.artistMbid != null && !info.artistMbid.isBlank()) return;
         boolean albumArtistUsable = !info.albumArtist.isBlank() && !isTrackNumber(info.albumArtist)
                 && !info.albumArtist.equalsIgnoreCase(info.artist);
         if (isTrackNumber(info.artist)) {
