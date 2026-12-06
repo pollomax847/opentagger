@@ -2436,7 +2436,13 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 if (t != null) cache.putLookup(existingMbid, mb.lastRawJson());
             }
             // Valider : ignorer si artiste ET titre vides (lookup MB incomplet)
-            if (t != null && (!t.artist.isBlank() || !t.title.isBlank())) {
+            // Ré-identification forcée : l'identifiant déjà écrit est justement ce qu'on revérifie. Il n'est repris que si Shazam a
+            // entendu ce même morceau. Vu le 2026-12-06 : « Guy Gerber – What To Do » re-confirmé « Alesso – Take My Breath Away »
+            // par son seul identifiant, alors que Shazam entendait Dr. Dre (écarté plus haut car contraire au nom du fichier).
+            if (t != null && (!t.artist.isBlank() || !t.title.isBlank()) && forceReidentify && !heardSameSong(fichier, t)) {
+                log(I18n.t("  identifiant existant « %s – %s » non confirmé à l'écoute → ignoré (ré-identification forcée)",
+                        t.artist, t.title));
+            } else if (t != null && (!t.artist.isBlank() || !t.title.isBlank())) {
                 log(I18n.t("  MBID lookup: %s – %s", t.artist, t.title));
                 t.score = 100;
                 lastFindTagsSource.set(MetadataCache.SOURCE_MBID);
@@ -3132,6 +3138,18 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             log(I18n.t("  seconde écoute Shazam WARN: %s", e.getMessage()));
             return null;
         }
+    }
+
+    /** Shazam a-t-il entendu, dans CE fichier, le morceau {@code t} (même artiste, même titre de base) ? */
+    private boolean heardSameSong(File fichier, TagInfo t) {
+        var heard = shazamHeard.get();
+        return heard != null && heard.getKey().equals(fichier) && sameSong(heard.getValue(), t);
+    }
+
+    static boolean sameSong(TagInfo heard, TagInfo t) {
+        if (heard == null || t == null || heard.artist.isBlank() || heard.title.isBlank()) return false;
+        return TrackMatcher.titleSimilarity(heard.artist.toLowerCase(), t.artist.toLowerCase()) >= 0.5
+                && TrackMatcher.titleSimilarity(coreTitle(heard.title.toLowerCase()), coreTitle(t.title.toLowerCase())) >= 0.7;
     }
 
     /** Dernière écoute Shazam de CE fil (fichier, résultat) : la seconde écoute d'AcoustID et l'étape SongRec ne paient
