@@ -5544,7 +5544,12 @@ public class MainFrame extends JFrame {
         // écrits. Les décochés restent « Identifié » et seront proposés de nouveau.
         final List<FileEntry> toSave;
         if (Config.get().previewBeforeSave()) {
-            List<FileEntry> keep = SavePreviewDialog.choose(this, found, maskIndex);
+            // Fenêtre modale : l'EDT continue de tourner pendant la revue, et la minuterie des créneaux démarrait une complétion
+            // d'album qui bloquait ensuite l'enregistrement validé (vu le 2026-12-07 : 18 641 fichiers, rien d'écrit).
+            List<FileEntry> keep;
+            savePreviewOpen = true;
+            try { keep = SavePreviewDialog.choose(this, found, maskIndex); }
+            finally { savePreviewOpen = false; }
             if (keep == null || keep.isEmpty()) {
                 System.out.println("[OT] Enregistrer : annulé dans l'aperçu — rien n'est écrit.");
                 setStatus(I18n.t("Enregistrement annulé : rien n'a été écrit."));
@@ -5647,7 +5652,38 @@ public class MainFrame extends JFrame {
         });
         // SAVE est le seul TaskKind volontairement compatible avec TAGGING en parallèle (voir
         // WorkerHub.conflictsWith).
-        WorkerHub.get().submit(WorkerHub.TaskKind.SAVE, I18n.t("Enregistrement"), w, w::stopNow);
+        submitSaveWhenFree(w, 0);
+    }
+
+    /** Vrai pendant la revue « Enregistrer tout » (fenêtre modale) : aucun créneau automatique ne démarre. */
+    private boolean savePreviewOpen = false;
+
+    /**
+     * Démarre l'enregistrement validé. Ce qui a pu démarrer pendant la revue n'a plus le droit de le faire échouer : un créneau
+     * automatique de complétion d'album est interrompu et l'enregistrement part dès qu'il a rendu la main (au plus 2 min) ; tout
+     * autre obstacle est dit clairement, les fichiers restent « Identifié ». Avant : IllegalStateException sur l'EDT, rien
+     * d'écrit, barre de progression laissée ouverte.
+     */
+    private void submitSaveWhenFree(SaveWorker w, int tries) {
+        List<String> blockers = WorkerHub.get().blockerLabels(WorkerHub.TaskKind.SAVE);
+        if (blockers.isEmpty()) {
+            WorkerHub.get().submit(WorkerHub.TaskKind.SAVE, I18n.t("Enregistrement"), w, w::stopNow);
+            return;
+        }
+        Optional<WorkerHub.TaskHandle> albumSlot = WorkerHub.get().current(WorkerHub.TaskKind.ALBUM_COMPLETION);
+        if (albumSlotIsAutomatic && albumSlot.isPresent() && blockers.size() == 1 && tries < 240) {
+            if (tries == 0) {
+                System.out.println("[OT] Enregistrer : créneau de complétion d'album interrompu (repris au prochain créneau).");
+                albumSlot.get().cancel();
+            }
+            javax.swing.Timer t = new javax.swing.Timer(500, ev -> submitSaveWhenFree(w, tries + 1));
+            t.setRepeats(false);
+            t.start();
+            return;
+        }
+        System.out.println("[OT] Enregistrer : pas démarré — encore en cours : " + String.join(", ", blockers));
+        setStatus(I18n.t("Encore en cours : %s — rien n'a été écrit, relancez « Enregistrer tout » après.", String.join(", ", blockers)));
+        endProgress(ProgressSlot.SAVE);
     }
 
     /**
@@ -6861,6 +6897,7 @@ public class MainFrame extends JFrame {
         if (slot <= 0) return;
         long now = System.currentTimeMillis();
         if (lastAlbumSlotMs > 0 && now - lastAlbumSlotMs < every * 60_000L) return;
+        if (savePreviewOpen) return;   // l'utilisateur revoit un enregistrement : il passe avant
         if (WorkerHub.get().current(WorkerHub.TaskKind.ALBUM_COMPLETION).isPresent()) return;
         List<String> blockers = WorkerHub.get().blockerLabels(WorkerHub.TaskKind.ALBUM_COMPLETION);
         if (!blockers.isEmpty()) {
