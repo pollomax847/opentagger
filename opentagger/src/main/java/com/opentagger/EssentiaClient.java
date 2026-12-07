@@ -6,30 +6,50 @@ import com.opentagger.model.TagInfo;
 
 import java.io.*;
 import java.nio.file.*;
+import java.util.concurrent.Semaphore;
 import java.util.logging.Logger;
 
 /**
  * Intégration Essentia (Music Technology Group, UPF Barcelona).
  *
- * Requiert : essentia_streaming_extractor_music dans le PATH.
- * Optionnel : modèles TF Lite dans ~/.essentia/models/ pour les moods.
- *
- * Usage identique à fpcalc pour AcoustID :
+ * Requiert : essentia_streaming_extractor_music dans le PATH, appelé comme fpcalc pour AcoustID :
  *   essentia_streaming_extractor_music <fichier> <sortie.json>
  *
- * Champs extraits sans modèles ML (standard) :
- *   - rhythm.bpm                    → TagInfo.bpm
- *   - tonal.key_key + key_scale     → TagInfo.initialKey
+ * Sur la machine Linux, ce nom est un petit lanceur (~/.local/bin) vers
+ * ~/.local/share/essentia/opentagger_essentia.py (essentia-tensorflow + modèles MusiCNN) : le
+ * binaire statique officiel n'a pas Gaia et ne calcule donc AUCUN mood (installé le 2026-12-07,
+ * quand Last.fm s'est mis à refuser la clé — « Pro Required » — et que le mood manquait sur plus
+ * de la moitié des fichiers enregistrés).
  *
- * Champs extraits avec modèles ML essentia-tensorflow :
- *   - highlevel.mood_*              → TagInfo.mood*
+ * Champs lus :
+ *   - rhythm.bpm                    → TagInfo.bpm / fbpm
+ *   - tonal.key_key + key_scale     → TagInfo.initialKey
+ *   - highlevel.mood_*              → TagInfo.mood* (« happy »/« non_happy »…)
  *   - highlevel.danceability        → TagInfo.moodDanceability
  *   - highlevel.voice_instrumental  → TagInfo.moodInstrumental
+ *   - la plus probable des humeurs happy/sad/relaxed/aggressive/party → TagInfo.mood, SEULEMENT
+ *     s'il est encore vide (une humeur trouvée par MusicBrainz/Discogs reste), avec le même
+ *     vocabulaire que MoodClassifier (Happy, Sad, Relaxed, Aggressive, Party).
  */
 public class EssentiaClient {
 
     private static final Logger LOG = Logger.getLogger(EssentiaClient.class.getName());
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** Une analyse = un processus Python + TensorFlow (~0,9 Go, ~20 s de calcul) et TaggingWorker
+     *  tourne sur batch.threads fils (12 ici) : sans limite, 12 analyses à la fois prendraient
+     *  ~11 Go de mémoire sur une machine partagée avec Plex/Lidarr. */
+    private static final Semaphore SLOTS =
+            new Semaphore(Math.max(1, Config.get().num("audio.essentia_parallel", 2)));
+
+    /** Humeurs binaires d'Essentia → libellé du champ MOOD (vocabulaire de MoodClassifier). */
+    private static final String[][] MOOD_LABELS = {
+        {"mood_happy", "happy", "Happy"},
+        {"mood_sad", "sad", "Sad"},
+        {"mood_relaxed", "relaxed", "Relaxed"},
+        {"mood_aggressive", "aggressive", "Aggressive"},
+        {"mood_party", "party", "Party"},
+    };
 
     private final String binary;
 
@@ -39,35 +59,64 @@ public class EssentiaClient {
 
     // ── Analyse d'un fichier ─────────────────────────────────────────────────
 
-    public void analyze(String filePath, TagInfo info) {
+    /** @return {@code null} si l'analyse a abouti, sinon la raison de l'échec (pour le journal :
+     *  un échec silencieux ressemblerait à « Essentia ne trouve aucune humeur »). */
+    public String analyze(String filePath, TagInfo info) {
         Path tmp = null;
+        boolean held = false;
         try {
+            SLOTS.acquire();
+            held = true;
             tmp = Files.createTempFile("opentagger_essentia_", ".json");
-            int exit = runEssentia(filePath, tmp.toString());
+            StringBuilder output = new StringBuilder();
+            int exit = runEssentia(filePath, tmp.toString(), output);
             if (exit != 0) {
-                LOG.fine("Essentia exit " + exit + " pour " + filePath);
-                return;
+                String why = exit == -1 ? "délai de 120 s dépassé"
+                        : "code " + exit + lastLine(output);
+                LOG.fine("Essentia " + why + " pour " + filePath);
+                return why;
             }
             JsonNode root = MAPPER.readTree(tmp.toFile());
             extractFields(root, info);
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "interrompu";
         } catch (Exception e) {
             LOG.fine("Essentia erreur : " + e.getMessage());
+            return e.getClass().getSimpleName() + " : " + e.getMessage();
         } finally {
+            if (held) SLOTS.release();
             if (tmp != null) try { Files.deleteIfExists(tmp); } catch (IOException ignored) {}
         }
     }
 
-    private int runEssentia(String inputFile, String outputFile) throws Exception {
+    private static String lastLine(CharSequence output) {
+        String[] lines = output.toString().strip().split("\\R");
+        String last = lines.length == 0 ? "" : lines[lines.length - 1].strip();
+        if (last.isEmpty()) return "";
+        return " — " + (last.length() > 160 ? last.substring(0, 160) + "…" : last);
+    }
+
+    private int runEssentia(String inputFile, String outputFile, StringBuilder output) throws Exception {
         // Timeout 120s pour éviter le blocage infini sur les fichiers corrompus
         ProcessBuilder pb = new ProcessBuilder(binary, inputFile, outputFile);
         pb.redirectErrorStream(true);
         Process proc = pb.start();
         Thread drainer = Thread.ofVirtual().start(() -> {
-            try { proc.getInputStream().transferTo(OutputStream.nullOutputStream()); }
-            catch (Exception ignored) {}
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    synchronized (output) {
+                        if (output.length() > 4000) output.delete(0, output.length() - 2000);
+                        output.append(line).append('\n');
+                    }
+                }
+            } catch (Exception ignored) {}
         });
         boolean done = proc.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
         if (!done) {
+            proc.descendants().forEach(ProcessHandle::destroyForcibly);
             proc.destroyForcibly();
             LOG.warning("Essentia timeout sur " + inputFile);
             return -1;
@@ -78,14 +127,14 @@ public class EssentiaClient {
 
     // ── Extraction des champs depuis le JSON ─────────────────────────────────
 
-    private void extractFields(JsonNode root, TagInfo info) {
+    static void extractFields(JsonNode root, TagInfo info) {
         // ── Rythme ────────────────────────────────────────────────────────
         JsonNode rhythm = root.path("rhythm");
         if (!rhythm.isMissingNode()) {
             double bpm = rhythm.path("bpm").asDouble(0);
             if (bpm > 0) {
                 info.bpm  = String.valueOf((int) Math.round(bpm));
-                info.fbpm = String.format("%.4f", bpm);
+                info.fbpm = String.format(java.util.Locale.ROOT, "%.4f", bpm); // jamais « 91,9961 » (locale fr)
             }
         }
 
@@ -114,9 +163,13 @@ public class EssentiaClient {
         info.moodDanceability = topClass(hl, "danceability");
         info.moodInstrumental = topClass(hl, "voice_instrumental");
 
-        // Genre MIREX (broad mood label)
-        String mirex = topClass(hl, "moods_mirex");
-        if (!mirex.isBlank()) info.mood = mirex;
+        // Humeur générale : seulement si aucune source (MB/Discogs/Last.fm) ne l'a trouvée. Pas de
+        // moods_mirex : ses classes (« Cluster1 »… ou « passionate, rousing, confident… ») ne sont
+        // pas des libellés lisibles dans un lecteur.
+        if (info.mood == null || info.mood.isBlank()) {
+            String label = moodLabel(hl);
+            if (!label.isBlank()) info.mood = label;
+        }
 
         // Valence et arousal si disponibles (Essentia 2.1+ avec VA model)
         String valence = topClass(hl, "mood_valence");
@@ -126,10 +179,27 @@ public class EssentiaClient {
     }
 
     /**
+     * L'humeur la plus probable parmi happy/sad/relaxed/aggressive/party, si au moins un modèle
+     * la juge plus probable que son contraire (probabilité de la classe positive ≥ 0,5) ; sinon
+     * {@code ""} — mieux vaut pas d'humeur qu'une humeur que tous les modèles rejettent.
+     */
+    static String moodLabel(JsonNode hl) {
+        String best = "";
+        double bestP = 0.5;
+        for (String[] m : MOOD_LABELS) {
+            JsonNode all = hl.path(m[0]).path("all");
+            if (!all.has(m[1])) continue;
+            double p = all.path(m[1]).asDouble(0);
+            if (p >= bestP) { bestP = p; best = m[2]; }
+        }
+        return best;
+    }
+
+    /**
      * Extrait la classe dominante d'un descripteur highlevel.
      * Format JSON : {"value": "aggressive", "probability": 0.87, ...}
      */
-    private String topClass(JsonNode hl, String key) {
+    private static String topClass(JsonNode hl, String key) {
         JsonNode node = hl.path(key);
         if (node.isMissingNode()) return "";
         return JsonText.of(node.path("value"), "").trim();

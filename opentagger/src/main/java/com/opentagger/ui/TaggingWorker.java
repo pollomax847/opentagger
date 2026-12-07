@@ -1348,8 +1348,9 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
 
             if (essentiaEnabled) {
                 log(I18n.t("  essentia..."));
-                essentia.analyze(fichier.getAbsolutePath(), best);
-                log(I18n.t("  mood←essentia=%s", best.mood));
+                String failed = essentia.analyze(fichier.getAbsolutePath(), best);
+                if (failed != null) log(I18n.t("  essentia : échec (%s)", failed));
+                else log(I18n.t("  mood←essentia=%s bpm=%s tonalité=%s", best.mood, best.bpm, best.initialKey));
             }
 
             // ── Translittération artiste (si nom non-Latin et option activée) ──────
