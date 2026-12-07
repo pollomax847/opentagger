@@ -30,6 +30,7 @@ import java.util.function.Consumer;
  *   - artistMbid     → MB artist search
  *   - genre          → Discogs puis Last.fm
  *   - mood           → Last.fm, sinon Essentia (écoute du fichier, ~20 s — voir étape 3 bis)
+ *   - label / code-barres / date / ISRC / BPM / genre (dernier recours) → Deezer (étape 3 ter)
  *   - BPM            → ffmpeg
  *   - paroles        → LyricsClient
  *   - pochette       → repérée ici (embarquée ou non), résolue seulement à l'Enregistrement
@@ -64,6 +65,8 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
     // Sans état d'appel-à-appel ; le nombre d'analyses simultanées est limité dans EssentiaClient
     // lui-même (sémaphore partagé avec TaggingWorker).
     private final EssentiaClient    essentia = new EssentiaClient();
+    // Sans état d'appel-à-appel (cadence des requêtes = statique dans DeezerClient) : partagé.
+    private final DeezerClient      deezer  = new DeezerClient();
     private final boolean essentiaEnabled = EssentiaClient.isOnPath();
     // Instance unique partagée entre threads, même choix que TaggingWorker.replayGain (voir son
     // commentaire) : ReplayGainAnalyzer n'a pas d'état d'appel-à-appel, contrairement à
@@ -376,6 +379,37 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
             }
         }
 
+        // ── 3 ter. Deezer : label, code-barres, date, ISRC, BPM, genre — seulement les champs vides ──
+        // Ajouté le 2026-12-07 à la demande de l'utilisateur. Après Essentia (son BPM, mesuré sur le
+        // fichier, passe avant celui de Deezer) et avant le détecteur BPM ffmpeg (étape 4). Les verrous
+        // (même artiste/titre, même durée ±3 s, même album pour les champs d'album) sont dans
+        // DeezerClient.find() — un fichier sans durée connue n'est cherché que par son ISRC.
+        if (blank(ti.isrc) || blank(ti.bpm) || blank(ti.label) || blank(ti.barcode)
+                || blank(ti.year) || blank(ti.date) || blank(ti.genre)) {
+            int fileSec = ti.durationSec > 0 ? ti.durationSec
+                    : (entry.current != null ? entry.current.durationSec : 0);
+            try {
+                DeezerClient.Found dz = deezer.find(ti, fileSec, cache);
+                if (dz == null) {
+                    log(I18n.t("  Deezer : aucun morceau sûr (même artiste, même titre, même durée)"));
+                } else {
+                    List<String> filled = DeezerClient.fill(ti, dz.track(), dz.album());
+                    String where = JsonText.of(dz.track().path("album").path("title"), "");
+                    if (!filled.isEmpty()) {
+                        log(I18n.t("  Deezer (%s) → « %s » : rempli %s", dz.how(), where, String.join(", ", filled)));
+                        changed = true;
+                    } else {
+                        log(I18n.t("  Deezer (%s) → « %s » : rien de plus", dz.how(), where));
+                    }
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw ie;
+            } catch (Exception ex) {
+                log(I18n.t("  Deezer : échec (%s)", ex.getMessage()));
+            }
+        }
+
         // ── 3c. Mots-clés (mêmes tags Last.fm que ci-dessus, voir enrichTags()) ─
         if (ti.tags.isBlank()) {
             try { lastFm.enrichTags(ti, cache); if (!ti.tags.isBlank()) changed = true; } catch (Exception ignored) {}
@@ -535,6 +569,8 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
     }
 
     /** Remplit un champ vide. Retourne true si modifié. */
+    private static boolean blank(String s) { return s == null || s.isBlank(); }
+
     private boolean fillBlank(TagInfo ti, String field, String value) {
         if (value == null || value.isBlank()) return false;
         try {
