@@ -306,14 +306,35 @@ public class MusicBrainzOAuth {
      * Les access_token MusicBrainz expirent au bout d'1h (expires_in=3600) — sans ce
      * rafraîchissement, chaque soumission de tag/rating échouait en 401 dès que le token
      * expirait, pour toujours, jusqu'à ce que l'utilisateur refasse toute l'autorisation OAuth
-     * manuellement. Retourne le nouvel access_token, ou null si le rafraîchissement est
-     * impossible (pas de refresh_token stocké, ou identifiants manquants).
+     * manuellement.
+     *
+     * Un échec PASSAGER (serveur MB surchargé « 503 busy », limite de débit, coupure réseau) n'est plus pris pour un refus :
+     * vu le 2026-12-07, une seule réponse de ce genre à 08:13 avait coupé la soumission des tags pour tout un enregistrement
+     * de 9 764 fichiers, avec le message trompeur « reconnectez MusicBrainz ». Seul un refus explicite du jeton
+     * (invalid_grant, invalid_client…) ou l'absence de refresh_token coupe pour le run. Synchronisé : les fils d'un même
+     * enregistrement qui reçoivent un 401 en même temps ne rafraîchissent qu'une fois (le second prend le jeton du premier).
      */
-    private String refreshAccessToken() {
+    record Refresh(String token, boolean rejected) {}
+
+    enum RefreshOutcome { OK, REJECTED, TRANSIENT }
+
+    /** Réponse du point d'échange de jeton : refus définitif seulement sur une erreur OAuth en 4xx. */
+    static RefreshOutcome classifyRefresh(int status, JsonNode json) {
+        if (status >= 500 || status == 429 || json == null) return RefreshOutcome.TRANSIENT;
+        if (json.has("access_token") && !json.has("error")) return RefreshOutcome.OK;
+        return status >= 400 && status < 500 ? RefreshOutcome.REJECTED : RefreshOutcome.TRANSIENT;
+    }
+
+    private volatile long refreshRetryAfterMs = 0;
+
+    private synchronized Refresh refreshAccessToken(String failedToken) {
+        String current = Config.get().str("mb.oauth.token", "");
+        if (failedToken != null && !current.isBlank() && !current.equals(failedToken)) return new Refresh(current, false);
+        if (System.currentTimeMillis() < refreshRetryAfterMs) return new Refresh(null, false);
         String clientId     = Config.get().mbClientId();
         String clientSecret = Config.get().mbClientSecret();
         String refreshToken = Config.get().str("mb.oauth.refresh_token", "");
-        if (clientId.isBlank() || clientSecret.isBlank() || refreshToken.isBlank()) return null;
+        if (clientId.isBlank() || clientSecret.isBlank() || refreshToken.isBlank()) return new Refresh(null, true);
 
         try {
             String body = "grant_type=refresh_token"
@@ -328,17 +349,32 @@ public class MusicBrainzOAuth {
                     .POST(HttpRequest.BodyPublishers.ofString(body))
                     .build();
             HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-            JsonNode json = mapper.readTree(resp.body());
-            if (json.has("error") || !json.has("access_token")) return null;
+            JsonNode json;
+            try { json = mapper.readTree(resp.body()); } catch (Exception notJson) { json = null; }
+            switch (classifyRefresh(resp.statusCode(), json)) {
+                case REJECTED -> {
+                    System.out.println("[OT] MusicBrainz : jeton refusé au rafraîchissement (HTTP " + resp.statusCode()
+                            + ") — soumissions coupées, reconnectez MusicBrainz dans Réglages.");
+                    return new Refresh(null, true);
+                }
+                case TRANSIENT -> {
+                    refreshRetryAfterMs = System.currentTimeMillis() + 60_000;
+                    System.out.println("[OT] MusicBrainz : rafraîchissement du jeton impossible pour l'instant (HTTP "
+                            + resp.statusCode() + ") — nouvel essai dans 1 min.");
+                    return new Refresh(null, false);
+                }
+                default -> { }
+            }
 
             String newAccessToken = json.get("access_token").asText();
             Config.get().set("mb.oauth.token", newAccessToken);
             // MusicBrainz renvoie un nouveau refresh_token à chaque rafraîchissement — le garder.
             if (json.has("refresh_token"))
                 Config.get().set("mb.oauth.refresh_token", json.get("refresh_token").asText());
-            return newAccessToken;
+            return new Refresh(newAccessToken, false);
         } catch (Exception e) {
-            return null;
+            refreshRetryAfterMs = System.currentTimeMillis() + 60_000;
+            return new Refresh(null, false);
         }
     }
 
@@ -414,11 +450,11 @@ public class MusicBrainzOAuth {
         if (resp.statusCode() == 401) {
             // Access token expiré (durée de vie 1h côté MB) : tenter un rafraîchissement
             // silencieux via le refresh_token stocké, puis rejouer la requête une seule fois.
-            String refreshed = refreshAccessToken();
-            if (refreshed == null) {
-                submissionBroken = true; // pas de refresh_token exploitable → ne peut plus réussir ce run
+            Refresh r = refreshAccessToken(token);
+            if (r.token() == null) {
+                if (r.rejected()) submissionBroken = true; // jeton refusé → ne peut plus réussir ce run ; passager → fichier suivant
             } else {
-                resp = doPost(url, xmlBody, refreshed);
+                resp = doPost(url, xmlBody, r.token());
                 if (resp.statusCode() == 401) submissionBroken = true; // token rafraîchi aussi rejeté
             }
         }
@@ -431,11 +467,11 @@ public class MusicBrainzOAuth {
             throw new Exception(desc + " — désactivé pour ce run (reconnectez MusicBrainz dans Réglages)");
         HttpResponse<String> resp = doPut(url, token);
         if (resp.statusCode() == 401) {
-            String refreshed = refreshAccessToken();
-            if (refreshed == null) {
-                submissionBroken = true;
+            Refresh r = refreshAccessToken(token);
+            if (r.token() == null) {
+                if (r.rejected()) submissionBroken = true;
             } else {
-                resp = doPut(url, refreshed);
+                resp = doPut(url, r.token());
                 if (resp.statusCode() == 401) submissionBroken = true;
             }
         }
