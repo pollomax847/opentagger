@@ -71,4 +71,66 @@ public class EssentiaClientTest {
         EssentiaClient.extractFields(M.readTree("{\"highlevel\": {\"moods_mirex\": {\"value\": \"Cluster1\"}}}"), t);
         assertEquals("", t.mood);
     }
+
+    // ── Passe complète ───────────────────────────────────────────────────────
+
+    private static TagInfo heard() throws Exception {
+        TagInfo h = new TagInfo();
+        EssentiaClient.extractFields(loveAll(), h);
+        return h;
+    }
+
+    @Test public void theCompletionPassOnlyFillsWhatIsMissingEverywhere() throws Exception {
+        TagInfo ti = new TagInfo();
+        TagInfo disk = new TagInfo();
+        disk.bpm = "128";            // posé par un autre outil (OneTagger…)
+        disk.initialKey = "8A";
+        java.util.List<String> filled = EssentiaClient.fillBlanks(heard(), ti, disk);
+        assertEquals("", ti.bpm);
+        assertEquals("", ti.fbpm);
+        assertEquals("", ti.initialKey);
+        assertEquals("Party", ti.mood);
+        assertEquals("party", ti.moodParty);
+        assertEquals("voice", ti.moodInstrumental);
+        assertEquals(false, filled.contains("bpm"));
+        assertEquals(true, filled.contains("mood"));
+    }
+
+    @Test public void bpmAndFbpmAreFilledTogether() throws Exception {
+        TagInfo ti = new TagInfo();
+        java.util.List<String> filled = EssentiaClient.fillBlanks(heard(), ti, null);
+        assertEquals("92", ti.bpm);
+        assertEquals("91.9960", ti.fbpm);
+        assertEquals("C#m", ti.initialKey);
+        assertEquals(true, filled.contains("bpm"));
+    }
+
+    @Test public void aValueAlreadyInTheResultIsKept() throws Exception {
+        TagInfo ti = new TagInfo();
+        ti.moodHappy = "happy";
+        ti.bpm = "93";
+        EssentiaClient.fillBlanks(heard(), ti, ti);
+        assertEquals("happy", ti.moodHappy);
+        assertEquals("93", ti.bpm);
+        assertEquals("", ti.fbpm);
+        assertEquals("Party", ti.mood);
+    }
+
+    @Test public void aFileIsListenedToOnlyWhenItHasNoMoodAndWasNeverAnalysed() {
+        TagInfo empty = new TagInfo();
+        assertEquals(true, EssentiaClient.needsListening(empty, null));
+        assertEquals(true, EssentiaClient.needsListening(empty, new TagInfo()));
+
+        TagInfo analysed = new TagInfo();
+        analysed.moodHappy = "non_happy";        // TaggingWorker l'a déjà écouté, sans humeur nette
+        assertEquals(false, EssentiaClient.needsListening(analysed, null));
+
+        TagInfo withMood = new TagInfo();
+        withMood.mood = "Romantic";              // trouvée par MusicBrainz/Discogs
+        assertEquals(false, EssentiaClient.needsListening(withMood, null));
+
+        TagInfo diskHasMood = new TagInfo();
+        diskHasMood.mood = "Sad";                // sur le fichier, pas encore dans le résultat
+        assertEquals(false, EssentiaClient.needsListening(empty, diskHasMood));
+    }
 }

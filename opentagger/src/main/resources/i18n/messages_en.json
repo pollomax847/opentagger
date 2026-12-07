@@ -175,6 +175,7 @@
   "  mood←essentia=%s": "  mood←essentia=%s",
   "  mood←essentia=%s bpm=%s tonalité=%s": "  mood←essentia=%s bpm=%s key=%s",
   "  essentia : échec (%s)": "  essentia: failed (%s)",
+  "  mood←essentia=%s (rempli : %s)": "  mood←essentia=%s (filled: %s)",
   "  mood←lastfm=%s": "  mood←lastfm=%s",
   "  nom de fichier non-Latin → SongRec en priorité": "  non-Latin filename → SongRec prioritized",
   "  pochette manquante → recherche (CAA/local/fanart)...": "  missing cover → searching (CAA/local/fanart)...",

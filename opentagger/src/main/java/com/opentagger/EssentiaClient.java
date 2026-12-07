@@ -178,6 +178,59 @@ public class EssentiaClient {
         if (!arousal.isBlank()) info.moodArousal = arousal;
     }
 
+    // ── Passe complète : ne compléter que ce qui manque ─────────────────────
+
+    /** Champs que l'écoute peut compléter (bpm/fbpm vont ensemble, voir fillBlanks()). */
+    private static final String[] HEARD_FIELDS = {
+        "initialKey", "mood", "moodAggressive", "moodAcoustic", "moodElectronic", "moodHappy",
+        "moodParty", "moodRelaxed", "moodSad", "moodDanceability", "moodInstrumental",
+    };
+
+    /**
+     * La Passe complète doit-elle écouter ce fichier ? Seulement si l'humeur manque à la fois dans
+     * le résultat en cours et sur le disque, et qu'Essentia n'est jamais passé dessus (mood_happy
+     * vide) : TaggingWorker analyse déjà chaque fichier qu'il identifie, inutile de recommencer
+     * ~20 s plus tard pour retrouver la même absence d'humeur.
+     *
+     * @param onDisk tags actuels du fichier ({@code null} = illisibles : on écoute quand même)
+     */
+    public static boolean needsListening(TagInfo ti, TagInfo onDisk) {
+        if (!blank(ti.mood) || !blank(ti.moodHappy)) return false;
+        return onDisk == null || (blank(onDisk.mood) && blank(onDisk.moodHappy));
+    }
+
+    /**
+     * Recopie dans {@code into} ce qu'Essentia a entendu ({@code heard}), champ par champ, seulement
+     * là où {@code into} ET le fichier ({@code onDisk}, peut être {@code null}) sont vides : un BPM
+     * ou une tonalité déjà posés par un autre outil (OneTagger, logiciel de DJ…) restent intacts.
+     * bpm et fbpm vont ensemble — jamais un fbpm de 91,9961 à côté d'un bpm de 128 venu d'ailleurs.
+     *
+     * @return les noms des champs complétés (vide si aucun)
+     */
+    public static java.util.List<String> fillBlanks(TagInfo heard, TagInfo into, TagInfo onDisk) {
+        java.util.List<String> filled = new java.util.ArrayList<>();
+        if (blank(into.bpm) && (onDisk == null || blank(onDisk.bpm)) && !blank(heard.bpm)) {
+            into.bpm = heard.bpm;
+            if (blank(into.fbpm)) into.fbpm = heard.fbpm;
+            filled.add("bpm");
+        }
+        for (String name : HEARD_FIELDS) {
+            try {
+                java.lang.reflect.Field f = TagInfo.class.getField(name);
+                String v = (String) f.get(heard);
+                if (blank(v) || !blank((String) f.get(into))) continue;
+                if (onDisk != null && !blank((String) f.get(onDisk))) continue;
+                f.set(into, v);
+                filled.add(name);
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException(e);   // nom de champ faux = erreur de programmation
+            }
+        }
+        return filled;
+    }
+
+    private static boolean blank(String s) { return s == null || s.isBlank(); }
+
     /**
      * L'humeur la plus probable parmi happy/sad/relaxed/aggressive/party, si au moins un modèle
      * la juge plus probable que son contraire (probabilité de la classe positive ≥ 0,5) ; sinon

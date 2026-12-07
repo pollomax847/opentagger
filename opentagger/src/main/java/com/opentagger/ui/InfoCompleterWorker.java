@@ -29,7 +29,7 @@ import java.util.function.Consumer;
  *   - album / année  → MB search (titre exact, puis titre nettoyé, puis artiste seul)
  *   - artistMbid     → MB artist search
  *   - genre          → Discogs puis Last.fm
- *   - mood           → Last.fm
+ *   - mood           → Last.fm, sinon Essentia (écoute du fichier, ~20 s — voir étape 3 bis)
  *   - BPM            → ffmpeg
  *   - paroles        → LyricsClient
  *   - pochette       → repérée ici (embarquée ou non), résolue seulement à l'Enregistrement
@@ -61,6 +61,10 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
     private final java.util.Map<String, String> aliasCache = new ConcurrentHashMap<>();
     private final LyricsClient      lyrics  = new LyricsClient();
     private final BpmDetector       bpmDet  = new BpmDetector();
+    // Sans état d'appel-à-appel ; le nombre d'analyses simultanées est limité dans EssentiaClient
+    // lui-même (sémaphore partagé avec TaggingWorker).
+    private final EssentiaClient    essentia = new EssentiaClient();
+    private final boolean essentiaEnabled = EssentiaClient.isOnPath();
     // Instance unique partagée entre threads, même choix que TaggingWorker.replayGain (voir son
     // commentaire) : ReplayGainAnalyzer n'a pas d'état d'appel-à-appel, contrairement à
     // MusicBrainzClient/LastFmClient (instance fraîche par tâche, voir plus bas).
@@ -344,6 +348,32 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
         // ── 3. Mood ───────────────────────────────────────────────────────
         if (ti.mood.isBlank()) {
             try { lastFm.enrichMood(ti, cache); if (!ti.mood.isBlank()) { log(I18n.t("  mood←lastfm=%s", ti.mood)); changed = true; } } catch (Exception ignored) {}
+        }
+
+        // ── 3 bis. Essentia : humeur par l'écoute du fichier (et BPM/tonalité s'ils manquent) ──
+        // Last.fm refuse la clé depuis ~2026-12-05 (« Pro Required ») : sans cette étape, la passe
+        // ne trouvait plus d'humeur que dans les tags MB/Discogs. Avant l'étape BPM (4) : le BPM
+        // d'Essentia, plus précis, évite alors le détecteur ffmpeg. Les tags du fichier ne sont
+        // relus que si ti vient d'une identification (base) — sinon ti EST déjà ce qu'il y a sur
+        // le disque — et seulement ici, quand une analyse de ~20 s est en jeu.
+        if (essentiaEnabled && EssentiaClient.needsListening(ti, null)) {
+            TagInfo onDisk = ti;
+            if (base != null) {
+                try { onDisk = TagReader.read(fichier); } catch (Exception e) { onDisk = null; }
+            }
+            if (EssentiaClient.needsListening(ti, onDisk)) {
+                TagInfo heard = new TagInfo();
+                String failed = essentia.analyze(fichier.getAbsolutePath(), heard);
+                if (failed != null) {
+                    log(I18n.t("  essentia : échec (%s)", failed));
+                } else {
+                    List<String> filled = EssentiaClient.fillBlanks(heard, ti, onDisk);
+                    if (!filled.isEmpty()) {
+                        log(I18n.t("  mood←essentia=%s (rempli : %s)", ti.mood, String.join(", ", filled)));
+                        changed = true;
+                    }
+                }
+            }
         }
 
         // ── 3c. Mots-clés (mêmes tags Last.fm que ci-dessus, voir enrichTags()) ─
