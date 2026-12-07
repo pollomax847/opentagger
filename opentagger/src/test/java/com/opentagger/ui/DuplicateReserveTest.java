@@ -156,6 +156,15 @@ public class DuplicateReserveTest {
         assertEquals(282, AlbumCompletionWorker.durationSec(reserve.get("rec-desp").get(0).entry()));
         assertSame(reserve.get("rec-desp").get(0).entry(),
                 AlbumCompletionWorker.claimSurplus(reserve, "rec-desp", "B", "Despacito", "Luis Fonsi", 0, null));
+        // Piste sans durée sur la parution visée (vinyle « A3 » de Dutty Rock, vu le 2026-12-07) : la durée de l'enregistrement
+        // identifié de la copie sert de référence.
+        FileEntry video = lasting("01 Sean Paul - Like Glue  official V.mp3", 255);
+        video.result = new TagInfo();
+        video.result.mbDurationSec = 234;
+        reserve.put("rec-glue", new ArrayList<>(List.of(new AlbumCompletionWorker.SurplusCopy(video, "A"))));
+        assertNull(AlbumCompletionWorker.claimSurplus(reserve, "rec-glue", "B", "Like Glue", "Sean Paul", 0, null));
+        video.result.mbDurationSec = 0;   // rien de connu des deux côtés : rien ne contredit
+        assertSame(video, AlbumCompletionWorker.claimSurplus(reserve, "rec-glue", "B", "Like Glue", "Sean Paul", 0, null));
         reserve.put("rec-mp", new ArrayList<>(List.of(new AlbumCompletionWorker.SurplusCopy(lasting("03 Pancho & Lefty.mp3", 283), "A"))));
         assertSame(reserve.get("rec-mp").get(0).entry(),
                 AlbumCompletionWorker.claimSurplus(reserve, "rec-mp", "B", "Pancho and Lefty", "Merle Haggard", 288_000, null));

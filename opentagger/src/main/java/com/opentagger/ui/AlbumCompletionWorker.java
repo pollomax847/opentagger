@@ -399,7 +399,8 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
                         (refused, why) -> publish(why == Refusal.LENGTH
                                 ? I18n.t("  ✗ doublon %s non réaffecté à « %s » : il dure %s, la piste « %s » %s (autre version)",
                                         refused.filename(), tl.album(), minSec(durationSec(refused)), track.title(),
-                                        minSec(Math.round(track.lengthMs() / 1000f)))
+                                        minSec(track.lengthMs() > 0 ? Math.round(track.lengthMs() / 1000f)
+                                                : refused.result != null ? refused.result.mbDurationSec : 0))
                                 : I18n.t("  ✗ doublon %s non réaffecté à « %s » : son nom ne correspond pas au titre « %s » (identification douteuse)",
                                         refused.filename(), tl.album(), track.title())));
                 fromSurplus = hit != null;
@@ -635,7 +636,10 @@ public class AlbumCompletionWorker extends SwingWorker<Void, String> {
                 continue;
             }
             int sec = durationSec(c.entry());
-            if (sec > 0 && trackMs > 0 && Math.abs(sec - Math.round(trackMs / 1000f)) > MAX_LENGTH_GAP_SEC) {
+            // Piste sans durée sur cette parution : celle de l'enregistrement identifié, le même (recordingMbid égal).
+            int target = trackMs > 0 ? Math.round(trackMs / 1000f)
+                    : c.entry().result != null ? Math.max(0, c.entry().result.mbDurationSec) : 0;
+            if (sec > 0 && target > 0 && Math.abs(sec - target) > MAX_LENGTH_GAP_SEC) {
                 if (refused != null) refused.accept(c.entry(), Refusal.LENGTH);
                 continue;
             }

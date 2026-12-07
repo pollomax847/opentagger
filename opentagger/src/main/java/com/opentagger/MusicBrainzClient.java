@@ -1117,6 +1117,8 @@ public class MusicBrainzClient {
                     String tTitle   = JsonText.of(t.path("title"), "").trim();
                     String recMbid  = JsonText.of(t.path("recording").path("id"), "").trim();
                     int    lengthMs = t.path("length").asInt(0);
+                    // Pistes sans durée (souvent les vinyles : « A3 » de Dutty Rock) : celle de l'enregistrement.
+                    if (lengthMs <= 0) lengthMs = t.path("recording").path("length").asInt(0);
                     String tArtist     = "";
                     String tArtistMbid = "";
                     JsonNode tac = t.path("recording").path("artist-credit");
