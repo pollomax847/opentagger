@@ -3894,6 +3894,7 @@ public class MainFrame extends JFrame {
         // indépendant de tout worker garantit que l'écart ne dépasse jamais quelques secondes.
         new javax.swing.Timer(3000, e -> refreshStats()).start();
         startSlotTimer();
+        startReidentifyQueueTimer();
 
         // Taille réelle (somme des tailles de fichiers) de la bibliothèque chargée, en Go/To. Masqué
         // tant que rien n'est chargé. L'infobulle (détail par format + espace libre du disque) n'est
@@ -6870,6 +6871,60 @@ public class MainFrame extends JFrame {
      * donc ni complétion d'album ni recherche de compilations (vu le 2026-12-06, rien de 20:30 à 21:00+). Pendant un taguage,
      * on regarde donc aussi toutes les 2 minutes si un créneau est dû.
      */
+    // ── Ré-identification de toute la bibliothèque (ReidentifyQueue, 2026-12-09) ──────────────
+    private static final int REIDENTIFY_CHUNK = 2000;
+    private long lastScanSeenMs = System.currentTimeMillis();
+    private volatile boolean reidentifyRefillRunning = false;
+
+    /**
+     * Toutes les 2 minutes : sert la file reidentify_queue.txt par tranches, et fait prendre la demande même hors
+     * scan. Sans ce tick, une demande écrite après les scans n'était lue qu'à la fin du lot de taguage en cours
+     * (des jours pour un gros lot) ou au prochain scan.
+     *
+     * Hors scan seulement, et après 10 min sans scan : entre deux dossiers d'un démarrage, aucun scan n'est actif
+     * un instant, et une prise à ce moment-là classe en « introuvables » les chemins des dossiers pas encore lus.
+     */
+    private void startReidentifyQueueTimer() {
+        new javax.swing.Timer(120_000, e -> {
+            long now = System.currentTimeMillis();
+            if (!activeScanWorkers.isEmpty()) { lastScanSeenMs = now; return; }
+            if (now - lastScanSeenMs < 10 * 60_000L) return;
+            java.nio.file.Path dir = java.nio.file.Paths.get(Config.configDir());
+            java.nio.file.Path req = dir.resolve("reidentify_request.txt");
+            if (java.nio.file.Files.isRegularFile(req)) {
+                if (WorkerHub.get().current(WorkerHub.TaskKind.TAGGING).isPresent()) {
+                    lastReidentifyCheckMs = now;
+                    List<FileEntry> marked = takeReidentifyRequest();
+                    if (!marked.isEmpty()) TaggingWorker.enqueuePriority(marked);
+                } else if (btnTagAll.isEnabled()) {
+                    scheduleAutoTaggingFollowUp();
+                }
+                return;
+            }
+            java.nio.file.Path queue = dir.resolve(ReidentifyQueue.QUEUE);
+            if (reidentifyRefillRunning || !java.nio.file.Files.isRegularFile(queue)) return;
+            // Tranche suivante quand il reste moins de 200 fichiers demandés pas encore réécoutés (le drapeau
+            // retombe dès que TaggingWorker a traité le fichier, identifié ou non).
+            int stillForced = 0;
+            for (FileEntry fe : tableModel.allEntries()) if (fe.forceReidentify) stillForced++;
+            if (stillForced > REIDENTIFY_CHUNK / 10) return;
+            reidentifyRefillRunning = true;
+            Thread.ofVirtual().name("reidentify-queue").start(() -> {
+                try {
+                    ReidentifyQueue.Taken t = ReidentifyQueue.takeChunk(queue, req, REIDENTIFY_CHUNK,
+                            p -> new File(p).isFile());
+                    System.out.println("[OT] Ré-identification complète : " + t.requested() + " fichier(s) de plus demandé(s), "
+                            + t.left() + " encore dans la file" + (t.missing() > 0 ? ", " + t.missing()
+                            + " introuvable(s) (déplacés ou supprimés, voir " + ReidentifyQueue.MISSING + ")" : "") + ".");
+                } catch (Exception ex) {
+                    System.out.println("[OT] Ré-identification complète : file illisible — " + ex.getMessage());
+                } finally {
+                    reidentifyRefillRunning = false;
+                }
+            });
+        }).start();
+    }
+
     private void startSlotTimer() {
         new javax.swing.Timer(120_000, e -> {
             if (WorkerHub.get().current(WorkerHub.TaskKind.TAGGING).isEmpty()) return;   // hors taguage : onTaggingDone
