@@ -1348,8 +1348,13 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
 
             if (essentiaEnabled) {
                 log(I18n.t("  essentia..."));
-                String failed = essentia.analyze(fichier.getAbsolutePath(), best);
-                if (failed != null) log(I18n.t("  essentia : échec (%s)", failed));
+                // Sans Passe complète, personne d'autre n'écoutera le fichier : on attend sa place.
+                // Avec elle, on ne bloque pas l'identification (voir EssentiaClient.analyzeIfFree).
+                boolean completerListens = Config.get().postTagCompletion() != Config.PostTagCompletion.NONE;
+                String failed = completerListens ? essentia.analyzeIfFree(fichier.getAbsolutePath(), best)
+                                                 : essentia.analyze(fichier.getAbsolutePath(), best);
+                if (EssentiaClient.BUSY.equals(failed)) log(I18n.t("  essentia : places prises — l'humeur viendra de la Passe complète"));
+                else if (failed != null) log(I18n.t("  essentia : échec (%s)", failed));
                 else log(I18n.t("  mood←essentia=%s bpm=%s tonalité=%s", best.mood, best.bpm, best.initialKey));
             }
 

@@ -116,6 +116,22 @@ public class EssentiaClientTest {
         assertEquals("Party", ti.mood);
     }
 
+    @Test public void identificationDoesNotWaitWhenEverySlotIsTaken() throws Exception {
+        java.lang.reflect.Field f = EssentiaClient.class.getDeclaredField("SLOTS");
+        f.setAccessible(true);
+        java.util.concurrent.Semaphore slots = (java.util.concurrent.Semaphore) f.get(null);
+        int taken = slots.drainPermits();
+        try {
+            TagInfo t = new TagInfo();
+            long t0 = System.nanoTime();
+            assertEquals(EssentiaClient.BUSY, new EssentiaClient().analyzeIfFree("/nonexistent.mp3", t));
+            assertEquals(true, System.nanoTime() - t0 < 1_000_000_000L);
+            assertEquals("", t.mood);
+        } finally {
+            slots.release(taken);
+        }
+    }
+
     @Test public void aFileIsListenedToOnlyWhenItHasNoMoodAndWasNeverAnalysed() {
         TagInfo empty = new TagInfo();
         assertEquals(true, EssentiaClient.needsListening(empty, null));

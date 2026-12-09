@@ -139,12 +139,24 @@ public class DeezerClient {
         }
         boolean albumOk = pick != null && sameAlbum(ti.album, albumTitle(pick));
         if (!albumOk && fileSec > 0 && SameSong.verifiable(ti.artist, ti.title)) {
-            String q = "artist:\"" + ti.artist.replace("\"", " ") + "\" track:\"" + ti.title.replace("\"", " ") + "\"";
-            JsonNode res = get("/search/track?q=" + enc(q) + "&limit=25", cache);
-            List<JsonNode> list = new ArrayList<>();
-            if (res != null) res.path("data").forEach(list::add);
-            JsonNode best = pickTrack(list, ti, fileSec);
-            if (best != null && (pick == null || sameAlbum(ti.album, albumTitle(best)))) { pick = best; how = "recherche"; }
+            // La recherche guidée (artist:"…" track:"…") ne rend rien dès que le titre Deezer diffère
+            // d'un signe : 10 401 fichiers sur ~13 800 sans réponse sûre le 2026-12-09, dont « The Last
+            // Farewell » d'Elvis, à 1 s près, que la recherche simple trouve. Recherche simple en second,
+            // seulement si la première n'a pas trouvé le morceau sur l'album du fichier ; les verrous
+            // (SameSong, durée, nom d'album) restent les mêmes.
+            String guided = "artist:\"" + ti.artist.replace("\"", " ") + "\" track:\"" + ti.title.replace("\"", " ") + "\"";
+            String plain = (ti.artist + " " + ti.title).replace("\"", " ");
+            for (String q : List.of(guided, plain)) {
+                JsonNode res = get("/search/track?q=" + enc(q) + "&limit=25", cache);
+                List<JsonNode> list = new ArrayList<>();
+                if (res != null) res.path("data").forEach(list::add);
+                JsonNode best = pickTrack(list, ti, fileSec);
+                if (best != null && (pick == null
+                        || (!sameAlbum(ti.album, albumTitle(pick)) && sameAlbum(ti.album, albumTitle(best))))) {
+                    pick = best; how = "recherche";
+                }
+                if (pick != null && sameAlbum(ti.album, albumTitle(pick))) break;
+            }
         }
         if (pick == null) return null;
 

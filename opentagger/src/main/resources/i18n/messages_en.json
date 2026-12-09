@@ -175,6 +175,7 @@
   "  mood←essentia=%s": "  mood←essentia=%s",
   "  mood←essentia=%s bpm=%s tonalité=%s": "  mood←essentia=%s bpm=%s key=%s",
   "  essentia : échec (%s)": "  essentia: failed (%s)",
+  "  essentia : places prises — l'humeur viendra de la Passe complète": "  essentia: all slots busy — the mood will come from the completion pass",
   "  Deezer : aucun morceau sûr (même artiste, même titre, même durée)": "  Deezer: no safe match (same artist, same title, same length)",
   "  Deezer (%s) → « %s » : rempli %s": "  Deezer (%s) → “%s”: filled %s",
   "  Deezer (%s) → « %s » : rien de plus": "  Deezer (%s) → “%s”: nothing new",

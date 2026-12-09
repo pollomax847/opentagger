@@ -480,6 +480,24 @@ public final class TagEnrichment {
     }
 
     /**
+     * Étiquettes envoyées à MusicBrainz : chaque genre séparément, puis l'humeur. Le champ genre
+     * sépare ses valeurs par « ; » (« Pop;Rock ») et parfois par « , » : jusqu'au 2026-12-09 seule la
+     * virgule était coupée, et MusicBrainz recevait « pop;rock » ou « jazz;swing;traditional pop »
+     * comme UNE étiquette. Le genre Discogs « Folk, World, & Country » donnait aussi « & Country ».
+     */
+    static java.util.List<String> mbTagNames(TagInfo info) {
+        java.util.LinkedHashMap<String, String> tags = new java.util.LinkedHashMap<>();
+        if (!info.genre.isBlank()) {
+            for (String part : info.genre.split("[;,]")) {
+                String t = part.trim().replaceFirst("^(?:&|(?i:and)\\s)\\s*", "").trim();
+                if (!t.isEmpty()) tags.putIfAbsent(t.toLowerCase(java.util.Locale.ROOT), t);
+            }
+        }
+        if (!info.mood.isBlank()) tags.putIfAbsent(info.mood.trim().toLowerCase(java.util.Locale.ROOT), info.mood.trim());
+        return new java.util.ArrayList<>(tags.values());
+    }
+
+    /**
      * Soumet à MusicBrainz (si OAuth configuré) les tags utilisateur (genre + mood) et le rating
      * du TagInfo pour son recordingMbid — no-op silencieux si OAuth non configuré ou pas de MBID.
      * Anciennement dupliqué à l'identique dans TaggingWorker et InfoCompleterWorker (même risque
@@ -490,11 +508,7 @@ public final class TagEnrichment {
         String token = Config.get().str("mb.oauth.token", "");
         if (token.isBlank() || info.recordingMbid.isBlank()) return;
 
-        java.util.List<String> tags = new java.util.ArrayList<>();
-        if (!info.genre.isBlank())
-            java.util.Arrays.stream(info.genre.split(",")).map(String::trim)
-                    .filter(s -> !s.isBlank()).forEach(tags::add);
-        if (!info.mood.isBlank()) tags.add(info.mood);
+        java.util.List<String> tags = mbTagNames(info);
 
         try {
             if (!tags.isEmpty()) { mbOauth.submitUserTags(info.recordingMbid, tags, token); log.accept("MB tags soumis: " + tags); }

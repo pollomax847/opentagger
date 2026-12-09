@@ -59,13 +59,32 @@ public class EssentiaClient {
 
     // ── Analyse d'un fichier ─────────────────────────────────────────────────
 
+    /** Raison renvoyée par {@link #analyzeIfFree} quand toutes les places sont prises. */
+    public static final String BUSY = "toutes les places sont prises";
+
     /** @return {@code null} si l'analyse a abouti, sinon la raison de l'échec (pour le journal :
      *  un échec silencieux ressemblerait à « Essentia ne trouve aucune humeur »). */
     public String analyze(String filePath, TagInfo info) {
+        return analyze(filePath, info, true);
+    }
+
+    /**
+     * Comme {@link #analyze}, mais sans attendre une place : renvoie {@link #BUSY} si elles sont
+     * toutes prises. Pour l'identification (2026-12-09) : la Passe complète occupait les 2 places en
+     * continu, et chaque fichier à identifier attendait 221 s en moyenne la sienne (541 s par fichier
+     * contre 180 s avant Essentia). L'humeur d'un fichier sauté vient ensuite de la Passe complète, qui
+     * reprend tout fichier sans humeur.
+     */
+    public String analyzeIfFree(String filePath, TagInfo info) {
+        return analyze(filePath, info, false);
+    }
+
+    private String analyze(String filePath, TagInfo info, boolean waitForSlot) {
         Path tmp = null;
         boolean held = false;
         try {
-            SLOTS.acquire();
+            if (waitForSlot) SLOTS.acquire();
+            else if (!SLOTS.tryAcquire()) return BUSY;
             held = true;
             tmp = Files.createTempFile("opentagger_essentia_", ".json");
             StringBuilder output = new StringBuilder();
