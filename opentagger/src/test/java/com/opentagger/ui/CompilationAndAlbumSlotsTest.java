@@ -80,6 +80,13 @@ public class CompilationAndAlbumSlotsTest {
         assertFalse(CompilationClusterWorker.looksLikeCompilationTrack(tagged("/m/Muse/Drones/01.mp3", "Drones", "Muse"), series));
     }
 
+    @Test public void aTrackResetForReidentificationDuringThePassIsSkippedNotACrash() {
+        FileEntry f = tagged("/m/NRJ Hits 2019/01.mp3", "Feel It Still", "Portugal. The Man");
+        f.result = null;                          // ré-identification de toute la bibliothèque (2026-12-09)
+        f.status = FileEntry.Status.PENDING;
+        assertFalse(CompilationClusterWorker.looksLikeCompilationTrack(f, new String[]{ "NRJ" }));
+    }
+
     @Test public void aBackgroundPassReadsACopyOfTheTableTakenOnTheEdtNotTheListTheScanIsFilling() throws Exception {
         FileTableModel m = new FileTableModel();
         javax.swing.SwingUtilities.invokeAndWait(() -> { m.add(tagged("/m/a.mp3", "A", "B")); m.add(tagged("/m/b.mp3", "A", "B")); });

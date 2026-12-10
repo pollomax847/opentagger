@@ -66,15 +66,16 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
         return this;
     }
 
-    static String checkKey(FileEntry e) {
+    static String checkKey(FileEntry e, TagInfo r) {
         java.nio.file.Path p = e.currentPath != null ? e.currentPath : e.file.toPath();
-        return p + "|" + e.result.recordingMbid + "|" + e.result.album + "|" + e.result.releaseMbid;
+        return p + "|" + r.recordingMbid + "|" + r.album + "|" + r.releaseMbid;
     }
 
     /** Ressemble à une piste de compilation : artiste d'album « Various Artists », case compilation, ou album / dossier
      *  qui porte un des noms de série des Réglages. */
     static boolean looksLikeCompilationTrack(FileEntry e, String[] seriesNames) {
         TagInfo r = e.result;
+        if (r == null) return false;   // remis à ré-identifier entre-temps
         if (isVariousArtists(r.albumArtist) || "1".equals(r.isCompilation)) return true;
         java.nio.file.Path p = e.currentPath != null ? e.currentPath : e.file.toPath();
         String where = ((r.album == null ? "" : r.album) + " / " + (p.getParent() == null ? "" : p.getParent().getFileName()))
@@ -128,9 +129,9 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
             List<FileEntry> candidates = new ArrayList<>();
             int alreadyChecked = 0;
             for (FileEntry entry : tableModel.snapshot()) {
-                if (entry.status == FileEntry.Status.TAGGED && entry.result != null
-                        && !entry.result.recordingMbid.isBlank()) {
-                    if (budgetMs > 0 && CHECKED.contains(checkKey(entry))) { alreadyChecked++; continue; }
+                TagInfo r = entry.result;
+                if (entry.status == FileEntry.Status.TAGGED && r != null && !r.recordingMbid.isBlank()) {
+                    if (budgetMs > 0 && CHECKED.contains(checkKey(entry, r))) { alreadyChecked++; continue; }
                     candidates.add(entry);
                 }
             }
@@ -159,9 +160,14 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
                     if (logLine != null) logLine.accept(I18n.t("  temps du passage écoulé : %d vérifié(s), %d au prochain passage", done, total - done));
                     break;
                 }
-                String key = checkKey(entry);
+                // La ré-identification de toute la bibliothèque (2026-12-09) remet des fichiers TAGGED à zéro
+                // (result = null) pendant que cette recherche tourne : trois passages arrêtés net par une
+                // NullPointerException. Un fichier remis à ré-identifier est simplement sauté.
+                TagInfo base = entry.result;
+                if (base == null || entry.status != FileEntry.Status.TAGGED) { done++; continue; }
+                String key = checkKey(entry, base);
                 lastCheckFailed = false;
-                CompilationMatch match = checkEntry(entry, seriesNames, cache, new MusicBrainzClient());
+                CompilationMatch match = checkEntry(entry, base, seriesNames, cache, new MusicBrainzClient());
                 if (match != null) matches.add(match);
                 if (!lastCheckFailed) CHECKED.add(key);
                 done++;
@@ -173,14 +179,14 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
         return matches;
     }
 
-    private CompilationMatch checkEntry(FileEntry entry, String[] seriesNames,
+    private CompilationMatch checkEntry(FileEntry entry, TagInfo base, String[] seriesNames,
                                          MetadataCache cache, MusicBrainzClient mb) {
-        String recordingMbid = entry.result.recordingMbid;
+        String recordingMbid = base.recordingMbid;
         try {
             List<MusicBrainzClient.RecordingRelease> releases =
                     fetchRecordingReleasesCached(cache, recordingMbid, mb);
             MusicBrainzClient.RecordingRelease match = findSeriesMatch(
-                    onlyPlausibleCompilations(releases, entry.result.album, seriesNames), seriesNames);
+                    onlyPlausibleCompilations(releases, base.album, seriesNames), seriesNames);
             if (match == null) return null;
 
             MusicBrainzClient.ReleaseTracklist tracklist =
@@ -192,7 +198,7 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
             // on ne propose rien plutôt que de deviner.
             if (tracklist == null || !isVariousArtists(tracklist.albumArtist())) return null;
 
-            TagInfo updated = entry.result.copy();
+            TagInfo updated = base.copy();
             relinkToRelease(updated, tracklist, match.releaseTitle(), match.releaseId());
 
             if (tracklist != null) {
@@ -219,10 +225,10 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
             // faire alors que non. Trouvé en direct (2026-08-06) : un second passage sur une
             // bibliothèque déjà largement reliée proposait très majoritairement des "correspondances"
             // qui étaient en réalité déjà en place.
-            boolean unchanged = match.releaseTitle().equals(entry.result.album)
-                    && Config.get().vaName().equals(entry.result.albumArtist)
-                    && "1".equals(entry.result.isCompilation)
-                    && match.releaseId().equals(entry.result.releaseMbid);
+            boolean unchanged = match.releaseTitle().equals(base.album)
+                    && Config.get().vaName().equals(base.albumArtist)
+                    && "1".equals(base.isCompilation)
+                    && match.releaseId().equals(base.releaseMbid);
             if (unchanged) return null;
 
             // Pays affiché quand connu — permet de vérifier au fil du journal que la préférence
@@ -233,7 +239,7 @@ public class CompilationClusterWorker extends SwingWorker<List<CompilationCluste
                     : I18n.t("  trouvé : %s → %s", entry.filename(), match.releaseTitle());
             publish(foundMsg);
             if (logLine != null) logLine.accept(foundMsg);
-            return new CompilationMatch(entry, updated, match.releaseTitle(), entry.result);
+            return new CompilationMatch(entry, updated, match.releaseTitle(), base);
         } catch (Exception e) {
             lastCheckFailed = true;   // pas marqué « vérifié » : retenté au passage suivant
             String errMsg = I18n.t("  compilation erreur (%s) : %s", entry.filename(), e.getMessage());
