@@ -412,6 +412,48 @@ public class MusicBrainzOAuth {
         post(TAG_URL, xml.toString(), token, "tag soumission");
     }
 
+    /**
+     * Tags de PLUSIEURS enregistrements en une seule requête (le format XML de MusicBrainz l'accepte, comme Picard pour les
+     * notes) : une requête par lot au lieu d'une par fichier — à une par seconde au plus, MusicBrainz répondait « 503 serveur
+     * occupé » à un tiers des envois faits fichier par fichier pendant un « Enregistrer tout ».
+     */
+    public void submitUserTagsBatch(java.util.Map<String, List<String>> tagsByRecording, String token) throws Exception {
+        if (tagsByRecording.isEmpty()) return;
+        post(TAG_URL, tagsXml(tagsByRecording), token, "tags (" + tagsByRecording.size() + " enregistrements)");
+    }
+
+    /** Notes (1–5 étoiles) de plusieurs enregistrements en une requête. */
+    public void submitRatingsBatch(java.util.Map<String, Integer> starsByRecording, String token) throws Exception {
+        if (starsByRecording.isEmpty()) return;
+        post(RATE_URL, ratingsXml(starsByRecording), token, "notes (" + starsByRecording.size() + " enregistrements)");
+    }
+
+    /** Ajoute plusieurs parutions à la collection en une requête (identifiants séparés par « ; », jusqu'à 400 par l'API). */
+    public void addReleasesToCollection(String collectionMbid, List<String> releaseMbids, String token) throws Exception {
+        if (releaseMbids.isEmpty()) return;
+        String url = "https://musicbrainz.org/ws/2/collection/" + collectionMbid + "/releases/" + String.join(";", releaseMbids)
+                + "?client=OpenTagger-" + APP_VER;
+        put(url, token, "ajout de " + releaseMbids.size() + " parution(s) à la collection");
+    }
+
+    static String tagsXml(java.util.Map<String, List<String>> tagsByRecording) {
+        StringBuilder xml = new StringBuilder("<metadata xmlns=\"http://musicbrainz.org/ns/mmd-2.0#\"><recording-list>");
+        for (var e : tagsByRecording.entrySet()) {
+            xml.append("<recording id=\"").append(escXml(e.getKey())).append("\"><user-tag-list>");
+            for (String t : e.getValue()) xml.append("<user-tag><name>").append(escXml(t)).append("</name></user-tag>");
+            xml.append("</user-tag-list></recording>");
+        }
+        return xml.append("</recording-list></metadata>").toString();
+    }
+
+    static String ratingsXml(java.util.Map<String, Integer> starsByRecording) {
+        StringBuilder xml = new StringBuilder("<metadata xmlns=\"http://musicbrainz.org/ns/mmd-2.0#\"><recording-list>");
+        for (var e : starsByRecording.entrySet())
+            xml.append("<recording id=\"").append(escXml(e.getKey())).append("\"><user-rating>")
+               .append(Math.max(0, Math.min(5, e.getValue())) * 20).append("</user-rating></recording>");
+        return xml.append("</recording-list></metadata>").toString();
+    }
+
     // ── Soumission de rating utilisateur (1–5 étoiles) ───────────────────────
 
     /**
@@ -459,7 +501,14 @@ public class MusicBrainzOAuth {
             }
         }
         if (resp.statusCode() >= 400)
-            throw new Exception(desc + " — HTTP " + resp.statusCode() + " : " + resp.body());
+            throw new HttpError(resp.statusCode(), desc + " — HTTP " + resp.statusCode() + " : " + resp.body());
+    }
+
+    /** Refus HTTP de MusicBrainz, avec son code : la file d'envoi (ContributionQueue) réessaie plus tard un 503/429/5xx
+     *  (« serveur occupé ») et isole un 400 en coupant le lot en deux. */
+    public static final class HttpError extends Exception {
+        public final int status;
+        HttpError(int status, String message) { super(message); this.status = status; }
     }
 
     private void put(String url, String token, String desc) throws Exception {
@@ -476,7 +525,7 @@ public class MusicBrainzOAuth {
             }
         }
         if (resp.statusCode() >= 400)
-            throw new Exception(desc + " — HTTP " + resp.statusCode() + " : " + resp.body());
+            throw new HttpError(resp.statusCode(), desc + " — HTTP " + resp.statusCode() + " : " + resp.body());
     }
 
     private HttpResponse<String> doPut(String url, String token) throws Exception {

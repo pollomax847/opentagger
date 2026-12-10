@@ -345,7 +345,8 @@ public final class TagEnrichment {
         // applique ce filtre. Soumettre automatiquement des identifications issues d'une recherche TEXTE (non
         // vérifiées) risquerait au contraire de polluer la base AcoustID de faux liens.
 
-        submitToMusicBrainz(mbOauth, written, log != null ? log : msg -> {});
+        // Contributions (AcoustID, tags/notes/collection MusicBrainz) : mises en file et envoyées par lots, comme Picard.
+        ContributionQueue.offerSaved(fichier, ti, written, log != null ? log : msg -> {});
 
         Path finalPath = fichier.toPath();
         String renameError = null;
@@ -497,40 +498,6 @@ public final class TagEnrichment {
         return new java.util.ArrayList<>(tags.values());
     }
 
-    /**
-     * Soumet à MusicBrainz (si OAuth configuré) les tags utilisateur (genre + mood) et le rating
-     * du TagInfo pour son recordingMbid — no-op silencieux si OAuth non configuré ou pas de MBID.
-     * Anciennement dupliqué à l'identique dans TaggingWorker et InfoCompleterWorker (même risque
-     * de divergence que le reste des cascades genre/pochette centralisées ici).
-     */
-    public static void submitToMusicBrainz(MusicBrainzOAuth mbOauth, TagInfo info,
-                                            java.util.function.Consumer<String> log) {
-        String token = Config.get().str("mb.oauth.token", "");
-        if (token.isBlank() || info.recordingMbid.isBlank()) return;
-
-        java.util.List<String> tags = mbTagNames(info);
-
-        try {
-            if (!tags.isEmpty()) { mbOauth.submitUserTags(info.recordingMbid, tags, token); log.accept("MB tags soumis: " + tags); }
-        } catch (Exception e) { log.accept("MB tags skip: " + e.getMessage()); }
-
-        try {
-            int rating = parseStars(info.rating);
-            if (rating > 0) { mbOauth.submitRating(info.recordingMbid, rating, token); log.accept("MB rating soumis: " + rating); }
-        } catch (Exception e) { log.accept("MB rating skip: " + e.getMessage()); }
-
-        // Ajout à la collection MB personnelle (optionnel — nécessite une collection existante
-        // configurée dans Préférences > MusicBrainz). Nécessite releaseMbid (pas recordingMbid :
-        // l'API collection travaille sur des releases, pas des enregistrements individuels).
-        String collectionId = Config.get().mbCollectionId();
-        if (!collectionId.isBlank() && !info.releaseMbid.isBlank()) {
-            try {
-                mbOauth.addReleaseToCollection(collectionId, info.releaseMbid, token);
-                log.accept("MB collection : release ajoutée");
-            } catch (Exception e) { log.accept("MB collection skip: " + e.getMessage()); }
-        }
-    }
-
     private static String foldName(String s) {
         return s == null ? "" : s.toLowerCase(java.util.Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", "");
     }
@@ -559,7 +526,7 @@ public final class TagEnrichment {
     }
 
     /** Convertit une valeur de rating brute (1-5 ou 1-255) en étoiles 1-5. Retourne 0 si non applicable. */
-    private static int parseStars(String raw) {
+    static int parseStars(String raw) {
         if (raw == null || raw.isBlank()) return 0;
         try {
             int v = Integer.parseInt(raw.trim());

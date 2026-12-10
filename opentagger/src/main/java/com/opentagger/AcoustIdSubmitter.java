@@ -290,6 +290,114 @@ public class AcoustIdSubmitter {
         catch (NumberFormatException e) { return true; }
     }
 
+    // ── Envoi d'empreintes déjà calculées (file d'envoi automatique, ContributionQueue) ──────────────────────────────
+
+    /** Une empreinte déjà calculée pendant l'identification, à relier à {@code recordingMbid}. {@code id} : repère de l'appelant. */
+    public record Fingerprinted(long id, String path, String fingerprint, int durationSec, String recordingMbid) {}
+
+    /** Sort d'une empreinte : {@code done} = AcoustID l'a acceptée ({@code skipped} : il la reliait déjà à cet enregistrement,
+     *  rien envoyé), sinon refusée pour elle-même ({@code message}). Une empreinte absente du résultat n'a pas été traitée. */
+    public record Sent(long id, boolean done, boolean skipped, String message) {}
+
+    /** {@code requestError} non nul : une requête entière a échoué (réseau, clé, service) — les empreintes sans résultat
+     *  sont à renvoyer plus tard. */
+    public record BatchOutcome(List<Sent> sent, String requestError) {}
+
+    /**
+     * Envoie des empreintes DÉJÀ calculées (pas de fpcalc) : pour chacune, un lookup léger vérifie qu'AcoustID ne la relie
+     * pas déjà à l'enregistrement (règle de Picard), puis le reste part par lots sous {@link #MAX_PAYLOAD}. Une panne
+     * s'arrête là et laisse le reste sans résultat, à renvoyer plus tard.
+     */
+    public BatchOutcome submitFingerprinted(List<Fingerprinted> items) throws Exception {
+        String appKey    = Config.get().acoustidKey();
+        String userToken = Config.get().str("acoustid.user_token", "").trim();
+        if (appKey.isBlank() || userToken.isBlank()) return new BatchOutcome(List.of(), "clé AcoustID ou token utilisateur absent");
+        List<Sent> sent = new ArrayList<>();
+        List<PreparedSubmission> prepared = new ArrayList<>();
+        java.util.Map<File, Long> idOf = new java.util.IdentityHashMap<>();
+        AcoustIdClient lookup = new AcoustIdClient();
+        String err = null;
+        for (Fingerprinted f : items) {
+            String rec = f.recordingMbid().trim().toLowerCase(java.util.Locale.ROOT);
+            java.util.Set<String> known;
+            try {
+                known = lookup.knownRecordingIds(new Fingerprinter.Result(f.fingerprint(), String.valueOf(f.durationSec())));
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                known = null;
+            } catch (Exception e) {
+                known = null;
+            }
+            if (known == null) { err = "vérification AcoustID impossible (lookup)"; break; }   // le reste attendra
+            if (known.contains(rec)) { sent.add(new Sent(f.id(), true, true, "déjà connue d'AcoustID")); continue; }
+            File file = new File(f.path());
+            List<String[]> params = new ArrayList<>();
+            params.add(new String[]{"duration",    String.valueOf(f.durationSec())});
+            params.add(new String[]{"fingerprint", f.fingerprint()});
+            params.add(new String[]{"mbid",        rec});
+            String fmt = fileFormatOf(file);
+            if (!fmt.isBlank()) params.add(new String[]{"fileformat", fmt});
+            int size = 0;
+            for (String[] kv : params) size += kv[0].length() + kv[1].length() + 2;
+            prepared.add(new PreparedSubmission(file, params, (int) (size * 1.03)));
+            idOf.put(file, f.id());
+        }
+        try { sendAndCollect(prepared, idOf, sent, appKey, userToken); }
+        catch (java.io.IOException e) { err = e.getMessage(); }
+        return new BatchOutcome(sent, err);
+    }
+
+    /** Envoie {@code prepared} par lots ; ajoute le sort de chaque empreinte envoyée à {@code sent}. Lève une IOException
+     *  si une requête entière échoue (les empreintes de ce lot et des suivants restent sans résultat). */
+    private List<Sent> sendAndCollect(List<PreparedSubmission> prepared, java.util.Map<File, Long> idOf, List<Sent> sent,
+                                      String appKey, String userToken) throws java.io.IOException {
+        int batchCap = MAX_PAYLOAD;
+        int idx = 0;
+        while (idx < prepared.size()) {
+            List<PreparedSubmission> chunk = new ArrayList<>();
+            int chunkSize = 0, j = idx;
+            while (j < prepared.size()) {
+                PreparedSubmission ps = prepared.get(j);
+                if (!chunk.isEmpty() && chunkSize + ps.estimatedSize() > batchCap) break;
+                chunk.add(ps);
+                chunkSize += ps.estimatedSize();
+                j++;
+            }
+            HttpResponse<String> resp;
+            try {
+                resp = sendChunk(appKey, userToken, chunk, false);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new java.io.IOException("interrompu");
+            } catch (Exception e) {
+                throw new java.io.IOException("AcoustID injoignable : " + e.getMessage());
+            }
+            if (resp.statusCode() == 413 && chunk.size() > 1) {
+                batchCap = Math.max(1, (int) (batchCap * BATCH_SIZE_REDUCTION_FACTOR));
+                continue;
+            }
+            JsonNode root;
+            try { root = mapper.readTree(resp.body()); }
+            catch (Exception e) { throw new java.io.IOException("réponse AcoustID illisible (HTTP " + resp.statusCode() + ")"); }
+            if (!"ok".equals(JsonText.of(root.path("status"), ""))) {
+                throw new java.io.IOException(JsonText.of(root.path("error").path("message"),
+                        "réponse inattendue (HTTP " + resp.statusCode() + ")"));
+            }
+            JsonNode submissions = root.path("submissions");
+            for (int i = 0; i < chunk.size(); i++) {
+                long id = idOf.get(chunk.get(i).file());
+                JsonNode entry = findByIndex(submissions, i);
+                if (entry == null) { sent.add(new Sent(id, false, false, "pas de résultat pour cet élément")); continue; }
+                if ("error".equals(JsonText.of(entry.path("status"), "")))
+                    sent.add(new Sent(id, false, false, JsonText.of(entry.path("error").path("message"), "erreur inconnue")));
+                else
+                    sent.add(new Sent(id, true, false, JsonText.of(entry.path("status"), "pending")));
+            }
+            idx += chunk.size();
+        }
+        return sent;
+    }
+
     /** "MP3", "M4A", "FLAC"… d'après l'extension (champ fileformat.# de l'API). */
     private static String fileFormatOf(File f) {
         String n = f.getName();

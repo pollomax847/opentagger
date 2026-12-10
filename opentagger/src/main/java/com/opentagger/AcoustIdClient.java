@@ -141,6 +141,19 @@ public class AcoustIdClient {
         return root;
     }
 
+    /**
+     * Empreinte déjà calculée pour CE fichier (tel qu'il est sur le disque) par cette instance ou une autre, ou null. Sert à
+     * l'envoyer à AcoustID après l'enregistrement (ContributionQueue) sans relancer fpcalc — comme Picard, qui garde
+     * l'empreinte du scan pour « Soumettre les AcoustID ».
+     */
+    public String fingerprintFor(File fichier) {
+        String fileKey = fichier.getAbsolutePath() + "|" + fichier.length() + "|" + fichier.lastModified();
+        String key = memoKey, fp = memoFingerprint;
+        if (fileKey.equals(key) && fp != null && !fp.isBlank()) return fp;
+        Object[] shared = cachedResponse(fileKey);
+        return shared != null && shared[0] instanceof String s && !s.isBlank() ? s : null;
+    }
+
     public List<TagInfo> identify(File fichier) throws Exception {
         lastFingerprint = "";
         lastAcoustId    = "";

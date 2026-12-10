@@ -3895,6 +3895,7 @@ public class MainFrame extends JFrame {
         new javax.swing.Timer(3000, e -> refreshStats()).start();
         startSlotTimer();
         startReidentifyQueueTimer();
+        com.opentagger.ContributionQueue.start();   // contributions restées en file à la fermeture précédente
 
         // Taille réelle (somme des tailles de fichiers) de la bibliothèque chargée, en Go/To. Masqué
         // tant que rien n'est chargé. L'infobulle (détail par format + espace libre du disque) n'est
@@ -9023,18 +9024,24 @@ public class MainFrame extends JFrame {
             return;
         }
 
-        // Collecter les fichiers candidats (sélection, ou tous si rien sélectionné)
+        // Sans sélection : comme le bouton de Picard, envoyer tout ce qui attend (les empreintes calculées pendant
+        // l'identification, mises en file à l'enregistrement — voir ContributionQueue). Avant (2026-12-10) : toute la
+        // bibliothèque, fpcalc refait fichier par fichier — des jours sur 500 000 fichiers, d'où « je dois choisir un seul
+        // audio pour que cela fonctionne ».
         int[] sel = table.getSelectedRows();
+        if (sel.length == 0) {
+            setStatus(I18n.t("Contributions : envoi de ce qui attend (%d empreinte(s), %d MusicBrainz)…",
+                    com.opentagger.ContributionQueue.pendingFingerprints(), com.opentagger.ContributionQueue.pendingMusicBrainz()));
+            com.opentagger.ContributionQueue.flushNowAsync(msg -> SwingUtilities.invokeLater(() -> setStatus(msg)));
+            return;
+        }
+        // Avec une sélection : ces fichiers-là, empreinte recalculée (fichiers enregistrés avant l'envoi automatique).
         List<FileEntry> candidates = new ArrayList<>();
-        if (sel.length > 0) {
+        {
             // entriesAtViewRow() — même correctif que forceRetag()/fixEncoding().
             java.util.Set<FileEntry> candidateSet = new java.util.LinkedHashSet<>();
             for (int r : sel) candidateSet.addAll(entriesAtViewRow(r));
             candidates.addAll(candidateSet);
-        } else {
-            // allEntries() : "de tout" doit couvrir toute la bibliothèque, pas juste la vue
-            // filtrée du moment.
-            candidates.addAll(tableModel.allEntries());
         }
 
         // Filtrer : seulement les TAGGED avec un recordingMbid (soumission utile)

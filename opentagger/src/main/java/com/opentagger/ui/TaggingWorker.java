@@ -1458,6 +1458,13 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // c'est SaveWorker qui l'ajoute, une fois TagEnrichment.saveEntry() revenu.
             List<String> sugg = buildSuggestions(best, seuil);
 
+            // Empreinte calculée pendant l'identification (AcoustID essayé d'abord), quelle que soit la source retenue : gardée
+            // avec le résultat pour être envoyée à AcoustID après l'enregistrement (ContributionQueue), sans relancer fpcalc.
+            if (best.acoustidFingerprint.isBlank()) {
+                String fp = acoustId.fingerprintFor(fichier);
+                if (fp != null) best.acoustidFingerprint = fp;
+            }
+
             final TagInfo    finalBest = best;
             final List<String> finalSugg = sugg;
             // Mémorisé tout de suite, hors mémoire vive : une fermeture ou un arrêt de l'app avant l'enregistrement ne perd plus cette
