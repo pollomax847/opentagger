@@ -390,7 +390,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         return NEXT_RETRY_SLOT.updateAndGet(prev -> Math.max(earliest, prev + spacing));
     }
 
-    private static void scheduleShazamRetry(FileEntry entry) {
+    /** @param forced le fichier était en ré-identification forcée : il le reste au nouvel essai (processEntry remet le
+     *  drapeau à false dès findTags — sans ça, le nouvel essai d'un fichier de « Tout réidentifier » repartait de ses
+     *  anciens tags). */
+    private static void scheduleShazamRetry(FileEntry entry, boolean forced) {
         int n = SHAZAM_RETRIES.merge(entry, 1, Integer::sum);
         if (n > 5) return;
         long now = System.currentTimeMillis();
@@ -402,6 +405,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             entry.status = FileEntry.Status.PENDING;
             entry.message = "";
             entry.skipReason = null;
+            if (forced) entry.forceReidentify = true;
             enqueueLate(java.util.List.of(entry));
         }), delay, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
@@ -788,7 +792,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                     entry.keepInPlaceIfSkipped = true;
                     entry.message = I18n.t("Pas encore vérifié par Shazam (limite de requêtes) — retenté plus tard");
                     log(I18n.t("  SKIPPED (Shazam limité, à retenter)"));
-                    scheduleShazamRetry(entry);
+                    scheduleShazamRetry(entry, forcedRun);
                     return;
                 }
                 String decodeError = unreadableProblem(fichier);
@@ -1026,6 +1030,17 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 var heard = shazamHeard.get();
                 TagInfo heardHere = heard != null && heard.getKey().equals(fichier) ? heard.getValue() : null;
                 if (titleContradictsInput(fn[1], oldTitle, best.title) && !shazamConfirms(heardHere, best)) {
+                    // Shazam n'a pas pu écouter (limite 429 : tout le matin du 2026-12-10) : ce n'est pas « rien reconnu ». Le
+                    // fichier reste en place et repasse, toujours en ré-identification forcée, après la pause.
+                    if (heardHere == null && com.opentagger.SongRecClient.wasThrottled()) {
+                        entry.status     = FileEntry.Status.SKIPPED;
+                        entry.skipReason = com.opentagger.model.SkipReason.NETWORK_ERROR;
+                        entry.keepInPlaceIfSkipped = true;
+                        entry.message = I18n.t("Pas encore vérifié par Shazam (limite de requêtes) — retenté plus tard");
+                        log(I18n.t("  SKIPPED (Shazam limité, à retenter)"));
+                        scheduleShazamRetry(entry, true);
+                        return;
+                    }
                     String shazam = heardHere != null && !heardHere.title.isBlank()
                             ? I18n.t("Shazam entend « %s – %s »", heardHere.artist, heardHere.title)
                             : I18n.t("Shazam n'a rien reconnu");
