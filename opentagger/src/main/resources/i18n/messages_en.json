@@ -2267,5 +2267,7 @@
   "Shazam entend « %s – %s »": "Shazam hears “%s – %s”",
   "Shazam n'a rien reconnu": "Shazam recognised nothing",
   "Ré-identification : « %s – %s » ne correspond ni au nom du fichier ni aux anciens tags, et %s — à vérifier": "Re-identification: “%s – %s” matches neither the file name nor the old tags, and %s — to check",
-  "  ⚠ ré-identification « %s – %s » sans rapport avec le fichier, non confirmée par Shazam (%s) — SKIPPED, revue manuelle": "  ⚠ re-identification “%s – %s” unrelated to the file, not confirmed by Shazam (%s) — SKIPPED, manual review"
+  "  ⚠ ré-identification « %s – %s » sans rapport avec le fichier, non confirmée par Shazam (%s) — SKIPPED, revue manuelle": "  ⚠ re-identification “%s – %s” unrelated to the file, not confirmed by Shazam (%s) — SKIPPED, manual review",
+  "  seconde écoute Shazam (déjà faite) → rien": "  second Shazam listen (already done) → nothing",
+  "  SongRec → rien trouvé (déjà demandé)": "  SongRec → nothing found (already asked)"
 }

@@ -643,6 +643,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                                MetadataCache cache) {
         com.opentagger.SongRecClient.resetThrottled(); // drapeau par thread : jamais hérité du fichier précédent
         shazamHeard.remove();                            // idem pour la dernière écoute Shazam
+        shazamAsked.remove();
         acoustIdDisputedBy.remove();
         try {
             File fichier = entry.currentPath != null ? entry.currentPath.toFile() : entry.file;
@@ -1029,7 +1030,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 String oldTitle = entry.current != null ? entry.current.title : "";
                 var heard = shazamHeard.get();
                 TagInfo heardHere = heard != null && heard.getKey().equals(fichier) ? heard.getValue() : null;
-                if (titleContradictsInput(fn[1], oldTitle, best.title) && !shazamConfirms(heardHere, best)) {
+                boolean contradicts = titleContradictsInput(fn[1], oldTitle, best.title);
+                // AcoustID d'abord : Shazam n'a peut-être pas encore écouté ce fichier (résultat d'une autre source).
+                if (contradicts && heardHere == null && !fichier.equals(shazamAsked.get())) heardHere = shazamSecondOpinion(fichier);
+                if (contradicts && !shazamConfirms(heardHere, best)) {
                     // Shazam n'a pas pu écouter (limite 429 : tout le matin du 2026-12-10) : ce n'est pas « rien reconnu ». Le
                     // fichier reste en place et repasse, toujours en ré-identification forcée, après la pause.
                     if (heardHere == null && com.opentagger.SongRecClient.wasThrottled()) {
@@ -2068,6 +2072,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             boolean songRecInconclusive = false;
             if (SongRecClient.isAvailable()) {
                 try {
+                    shazamAsked.set(fichier);
                     TagInfo sr = songRec.recognize(fichier);
                     if (sr != null && !sr.artist.isBlank() && !sr.title.isBlank()) {
                         shazamHeard.set(java.util.Map.entry(fichier, sr));   // la suite de la cascade reprend cette écoute
@@ -2483,20 +2488,16 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // d'origine du projet, jamais implémentée dans le code jusqu'ici (l'ordre était resté
         // identique pour les deux cas depuis le 08-15). Voir tryAcoustId()/trySongRec() pour le
         // détail de chaque étape, inchangé — seul l'ORDRE d'appel change ici.
+        // 2026-12-10 (choix de l'utilisateur) : re-taguage forcé aussi AcoustID d'abord, puis Shazam. « Tout réidentifier »
+        // envoyait une demande à Shazam pour CHAQUE fichier — ~12 000 en 24 h — et Shazam a refusé (429) toute la matinée,
+        // la ré-identification n'avançant plus. Shazam reste demandé quand il sert : pas d'empreinte sûre (absente, ambiguë,
+        // confiance < 0,9), ou une empreinte qui contredit le nom du fichier ou les anciens tags (seconde écoute de
+        // tryAcoustId, et règle « Shazam doit confirmer » de processEntry). L'identifiant déjà écrit (1bis) n'est repris
+        // qu'après l'écoute, comme avant.
         if (forceReidentify) {
+            List<TagInfo> ai = tryAcoustId(fichier, existingTags, acoustId, true);
+            if (ai != null) return ai;
             List<TagInfo> sr = trySongRec(fichier, existingTags, mb, lastFm, cache);
-            // Shazam seul, que ni MusicBrainz ni le fichier ne confirment (85, à vérifier) : avant, la cascade s'arrêtait là et le
-            // fichier finissait « score trop bas » sans que l'empreinte AcoustID soit seulement essayée. Vu le 2026-12-06 :
-            // « Wamdue Project – King of My Castle » entendu « Chris Brann – King of My Castle (Roy Malone's King Mix) » — Chris
-            // Brann EST Wamdue Project. L'empreinte (≥ 0,9, mêmes garde-fous qu'ailleurs) passe maintenant avant ce repli.
-            if (sr != null && !sr.isEmpty() && sr.get(0).score < Config.get().minScoreAuto()
-                    && MetadataCache.SOURCE_SONGREC.equals(lastFindTagsSource.get())) {
-                log(I18n.t("  Shazam seul non confirmé → empreinte AcoustID essayée aussi"));
-                List<TagInfo> ai = tryAcoustId(fichier, existingTags, acoustId, forceReidentify);
-                if (ai != null) return ai;
-                lastFindTagsSource.set(MetadataCache.SOURCE_SONGREC);
-                return sr;
-            }
             if (sr != null) return sr;
         } else {
             List<TagInfo> ai = tryAcoustId(fichier, existingTags, acoustId, forceReidentify);
@@ -2535,12 +2536,8 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             }
         }
 
-        // 1/2 (suite) — second essai, dans l'ordre complémentaire au premier ci-dessus (voir son
-        // commentaire pour le pourquoi de cet ordre conditionnel).
-        if (forceReidentify) {
-            List<TagInfo> ai = tryAcoustId(fichier, existingTags, acoustId, forceReidentify);
-            if (ai != null) return ai;
-        } else {
+        // 1/2 (suite) — SongRec en second pour le taguage normal (en re-taguage forcé, déjà essayé plus haut).
+        if (!forceReidentify) {
             List<TagInfo> sr = trySongRec(fichier, existingTags, mb, lastFm, cache);
             if (sr != null) return sr;
         }
@@ -3178,9 +3175,17 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         // quelques secondes, il entend forcément UN des morceaux du mix — et le nom du fichier vient souvent de lui
         // (songrec-rename). Vu le 2026-12-06 : un fichier de 75:50 nommé « Renato Zero – Nei giardini che nessuno sa »,
         // empreinte « Gareth Emery – Electric for Life: Ibiza (full continuous mix, pt. 1) » (MusicBrainz 75:50).
-        if (r.get(0).mbDurationSec > 0 && shazamCanJudge(existingTags.durationSec, r.get(0).mbDurationSec)) {
-            String[] fn = parseFilename(fichier);
-            if (contradictsInput(fn[0], fn[1], existingTags.artist, existingTags.title, r.get(0).artist, r.get(0).title)) {
+        // Re-taguage forcé (AcoustID d'abord depuis le 2026-12-10) : Shazam est aussi demandé quand seul le TITRE contredit le
+        // fichier (même artiste, autre morceau : « The Beach Boys – How's About a Little Bit… » donné « Beach Boy's Stomp »), et
+        // même sans durée MusicBrainz — processEntry exige alors qu'il confirme (voir titleContradictsInput).
+        String[] fnHint = parseFilename(fichier);
+        boolean forcedTitleContradiction = forceReidentify
+                && titleContradictsInput(fnHint[1], existingTags.title, r.get(0).title);
+        if ((r.get(0).mbDurationSec > 0 || forcedTitleContradiction)
+                && shazamCanJudge(existingTags.durationSec, r.get(0).mbDurationSec)) {
+            String[] fn = fnHint;
+            if (forcedTitleContradiction
+                    || contradictsInput(fn[0], fn[1], existingTags.artist, existingTags.title, r.get(0).artist, r.get(0).title)) {
                 TagInfo sr = shazamSecondOpinion(fichier);
                 if (sr != null && songRecConfirmedByFile(fn[0], fn[1], existingTags.artist, existingTags.title, sr.artist, sr.title)) {
                     log(I18n.t("  ⚠ AcoustID \"%s – %s\" contredit par Shazam (\"%s – %s\") et le nom du fichier → écarté",
@@ -3215,9 +3220,14 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             log(I18n.t("  seconde écoute Shazam (déjà faite) → %s – %s", heard.getValue().artist, heard.getValue().title));
             return heard.getValue();
         }
+        if (fichier.equals(shazamAsked.get())) {                      // déjà demandé pour ce fichier : rien entendu
+            log(I18n.t("  seconde écoute Shazam (déjà faite) → rien"));
+            return null;
+        }
         if (!SongRecClient.isAvailable()) return null;
         try {
             NowTagging.stage(NowTagging.Stage.SHAZAM);
+            shazamAsked.set(fichier);
             TagInfo sr = songRec.recognize(fichier);
             if (sr == null || sr.artist.isBlank() || sr.title.isBlank()) {
                 log(I18n.t("  seconde écoute Shazam : rien%s", SongRecClient.lastFailureReason() != null
@@ -3262,6 +3272,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
      *  qu'une demande à Shazam pour un même fichier. Vidée au début de chaque fichier. */
     private final ThreadLocal<java.util.Map.Entry<File, TagInfo>> shazamHeard = new ThreadLocal<>();
 
+    /** Fichier pour lequel Shazam a déjà été interrogé sur CE fil (entendu ou non) : jamais deux demandes pour un même
+     *  fichier — avant, « SongRec ✗ rien » était suivi d'une « seconde écoute » identique, payée deux fois sur le quota. */
+    private final ThreadLocal<File> shazamAsked = new ThreadLocal<>();
+
     /** Étape "SongRec" de la cascade findTags() — extraite (2026-09-02), même raison/mêmes
      *  garanties que {@link #tryAcoustId}. Corps inchangé par rapport à avant cette extraction.
      *  @return le résultat si résolu, {@code null} sinon (poursuivre la cascade). */
@@ -3272,7 +3286,13 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             log(I18n.t("  SongRec..."));
             NowTagging.stage(NowTagging.Stage.SHAZAM);
             var heard = shazamHeard.get();
-            TagInfo sr = heard != null && heard.getKey().equals(fichier) ? heard.getValue() : songRec.recognize(fichier);
+            boolean cachedHere = heard != null && heard.getKey().equals(fichier);
+            if (!cachedHere && fichier.equals(shazamAsked.get())) {         // déjà demandé : rien entendu, pas de 2e demande
+                log(I18n.t("  SongRec → rien trouvé (déjà demandé)"));
+                return null;
+            }
+            if (!cachedHere) shazamAsked.set(fichier);
+            TagInfo sr = cachedHere ? heard.getValue() : songRec.recognize(fichier);
             boolean srOk = sr != null && !sr.artist.isBlank() && !sr.title.isBlank();
             if (srOk) shazamHeard.set(java.util.Map.entry(fichier, sr));
             if (srOk) {
