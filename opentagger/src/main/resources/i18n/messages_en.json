@@ -2263,5 +2263,9 @@
   "  morceau seul : album « %s » du fichier gardé — aucune parution connue de cet album ne contient « %s » (trouvé sur « %s »)": "  song only: the file's album \"%s\" kept — no known release of this album holds \"%s\" (found on \"%s\")",
   "  AcoustID ambigu : %s → autres méthodes": "  AcoustID ambiguous: %s → other methods",
   "  MB recherche tolérante: '%s' / '%s'": "  MB tolerant search: '%s' / '%s'",
-  "  MB recherche tolérante → %s – %s (note %s)": "  MB tolerant search → %s – %s (score %s)"
+  "  MB recherche tolérante → %s – %s (note %s)": "  MB tolerant search → %s – %s (score %s)",
+  "Shazam entend « %s – %s »": "Shazam hears “%s – %s”",
+  "Shazam n'a rien reconnu": "Shazam recognised nothing",
+  "Ré-identification : « %s – %s » ne correspond ni au nom du fichier ni aux anciens tags, et %s — à vérifier": "Re-identification: “%s – %s” matches neither the file name nor the old tags, and %s — to check",
+  "  ⚠ ré-identification « %s – %s » sans rapport avec le fichier, non confirmée par Shazam (%s) — SKIPPED, revue manuelle": "  ⚠ re-identification “%s – %s” unrelated to the file, not confirmed by Shazam (%s) — SKIPPED, manual review"
 }

@@ -1013,6 +1013,31 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 return;
             }
 
+            // Ré-identification forcée (demande utilisateur du 2026-12-10, « Tout réidentifier ») : un résultat dont le TITRE n'a rien
+            // à voir ni avec le nom du fichier ni avec les anciens tags change le morceau lui-même. Il n'est pris que si Shazam a
+            // entendu ce même morceau. Vu le 2026-12-10 sur 1 918 identifications changées : 105 fichiers mal nommés confirmés par
+            // Shazam (« Aux armes et cætera (2014).mp3 » = Benjamin Braxton), mais « Jazztronik – Amor (Amigosamba mix) » devenu
+            // « Truth Hurts – Hollywood » par AcoustID seul (Shazam : rien), « The Beach Boys – How's About a Little Bit of Your
+            // Sweet Lovin' » devenu « Beach Boy's Stomp » (idem), « Johnny Hallyday – Mon p'tit loup » devenu « P'tit blues
+            // peinard » quand Shazam entendait « Il y a ». Sans cette confirmation : revue manuelle, les tags actuels restent.
+            if (forcedRun && !MetadataCache.SOURCE_SONGREC.equals(lastFindTagsSource.get())) {
+                String[] fn = parseFilename(fichier);
+                String oldTitle = entry.current != null ? entry.current.title : "";
+                var heard = shazamHeard.get();
+                TagInfo heardHere = heard != null && heard.getKey().equals(fichier) ? heard.getValue() : null;
+                if (titleContradictsInput(fn[1], oldTitle, best.title) && !shazamConfirms(heardHere, best)) {
+                    String shazam = heardHere != null && !heardHere.title.isBlank()
+                            ? I18n.t("Shazam entend « %s – %s »", heardHere.artist, heardHere.title)
+                            : I18n.t("Shazam n'a rien reconnu");
+                    skipForManualReview(entry, results, com.opentagger.model.SkipReason.LOW_SCORE,
+                            I18n.t("Ré-identification : « %s – %s » ne correspond ni au nom du fichier ni aux anciens tags, et %s — à vérifier",
+                                    best.artist, best.title, shazam) + videoHintIfAny(fichier),
+                            I18n.t("  ⚠ ré-identification « %s – %s » sans rapport avec le fichier, non confirmée par Shazam (%s) — SKIPPED, revue manuelle",
+                                    best.artist, best.title, shazam));
+                    return;
+                }
+            }
+
             // Empreinte AcoustID acceptée à confiance élevée (acoustIdResultPlausible() la laisse passer
             // sans comparaison) mais SANS durée MusicBrainz pour la confirmer, et dont l'artiste ET le titre
             // n'ont aucun rapport avec le nom de fichier ni les tags : faux positif possible (constaté :
@@ -3465,6 +3490,28 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
      *  durée que le fichier : l'extrait tombe sur un des morceaux du mix. */
     static boolean shazamCanJudge(int fileSec, int mbSec) {
         return !(fileSec >= Config.get().djMixMinDurationSec() && sameLongLength(fileSec, mbSec));
+    }
+
+    /**
+     * Le titre trouvé n'a-t-il rien à voir avec AUCUN des titres de référence du fichier (nom du fichier, anciens tags) ?
+     * Sans référence exploitable (vide, « Piste 2 », trop court…) rien ne peut être contredit : faux.
+     */
+    static boolean titleContradictsInput(String fnTitle, String tagTitle, String candTitle) {
+        if (candTitle == null || candTitle.isBlank()) return false;
+        boolean anyRef = false;
+        for (String ref : new String[] { fnTitle, tagTitle }) {
+            if (ref == null || ref.isBlank() || isGenericTag(ref) || isPlaceholderTitle(ref)) continue;
+            anyRef = true;
+            if (com.opentagger.AudioTagAudit.titleSimilarity(ref, candTitle) >= 0.6) return false;
+        }
+        return anyRef;
+    }
+
+    /** Shazam a-t-il entendu ce morceau-là (artistes dans n'importe quel ordre, version entre parenthèses ignorée) ? */
+    static boolean shazamConfirms(TagInfo heard, TagInfo t) {
+        if (heard == null || t == null || heard.artist.isBlank() || heard.title.isBlank()) return false;
+        return com.opentagger.AudioTagAudit.artistSimilarity(heard.artist, t.artist) >= 0.5
+                && com.opentagger.AudioTagAudit.titleSimilarity(heard.title, t.title) >= 0.7;
     }
 
     /** Shazam a-t-il entendu un autre morceau que le résultat AcoustID (artiste ET titre sans rapport) ? */
