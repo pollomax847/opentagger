@@ -3498,20 +3498,33 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
      */
     static boolean titleContradictsInput(String fnTitle, String tagTitle, String candTitle) {
         if (candTitle == null || candTitle.isBlank()) return false;
+        // Le titre trouvé écrit en entier DANS une référence (lettres et chiffres seuls) : un ancien tag « 07 Faul & Wad Ad vs.
+        // Pnau - Changes (radio mix) », « … Running Songs CD 1 - 03 - Outkast - Hey Ya », « Tayc - D O D O » contient bien le
+        // morceau trouvé, ce n'en est pas un autre.
+        String cand = alnum(coreTitle(fold(candTitle)));
         boolean anyRef = false;
         for (String ref : new String[] { fnTitle, tagTitle }) {
             if (ref == null || ref.isBlank() || isGenericTag(ref) || isPlaceholderTitle(ref)) continue;
             anyRef = true;
             if (com.opentagger.AudioTagAudit.titleSimilarity(ref, candTitle) >= 0.6) return false;
+            if (cand.length() >= 4 && alnum(ref).contains(cand)) return false;
         }
         return anyRef;
     }
 
-    /** Shazam a-t-il entendu ce morceau-là (artistes dans n'importe quel ordre, version entre parenthèses ignorée) ? */
+    /** Lettres et chiffres seuls, sans accents ni casse (« Dj F.r.a.n.k. » → « djfrank », « D O D O » → « dodo »). */
+    private static String alnum(String s) {
+        return fold(s).replaceAll("[^\\p{L}\\p{N}]+", "");
+    }
+
+    /** Shazam a-t-il entendu ce morceau-là (artistes dans n'importe quel ordre ou ponctués autrement, version entre
+     *  parenthèses ignorée) ? */
     static boolean shazamConfirms(TagInfo heard, TagInfo t) {
         if (heard == null || t == null || heard.artist.isBlank() || heard.title.isBlank()) return false;
-        return com.opentagger.AudioTagAudit.artistSimilarity(heard.artist, t.artist) >= 0.5
-                && com.opentagger.AudioTagAudit.titleSimilarity(heard.title, t.title) >= 0.7;
+        if (com.opentagger.AudioTagAudit.titleSimilarity(heard.title, t.title) < 0.7) return false;
+        if (com.opentagger.AudioTagAudit.artistSimilarity(heard.artist, t.artist) >= 0.5) return true;
+        String ha = alnum(heard.artist), ta = alnum(t.artist);
+        return ha.length() >= 3 && ta.length() >= 3 && (ha.contains(ta) || ta.contains(ha));
     }
 
     /** Shazam a-t-il entendu un autre morceau que le résultat AcoustID (artiste ET titre sans rapport) ? */

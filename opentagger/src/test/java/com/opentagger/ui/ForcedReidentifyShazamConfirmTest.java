@@ -44,6 +44,15 @@ public class ForcedReidentifyShazamConfirmTest {
                 "", "Maria"));
     }
 
+    @Test public void aReferenceThatHoldsTheFoundTitleIsNoContradiction() {
+        assertFalse(TaggingWorker.titleContradictsInput("Cha", "07 Faul & Wad Ad vs. Pnau - Changes (radio mix)", "Changes (radio mix)"));
+        assertFalse(TaggingWorker.titleContradictsInput("NOW Thats What I Call A Workou",
+                "NOW Thats What I Call A Workout & 101 Running Songs & 100 Hits - Running Songs CD 1 - 03 - Outkast - Hey Ya", "Hey Ya!"));
+        assertFalse(TaggingWorker.titleContradictsInput("D O D O", "Tayc - D O D O", "Dodo"));
+        assertTrue("un autre titre reste une contradiction",
+                TaggingWorker.titleContradictsInput("Celebrate Goo", "Kool and the Gang - Celebrate Good Times", "Celebration"));
+    }
+
     @Test public void oneMatchingReferenceIsEnough() {
         // Le nom du fichier est juste, les anciens tags étaient faux : pas une contradiction.
         assertFalse(TaggingWorker.titleContradictsInput("Hollywood", "Amor (Amigosamba mix)", "Hollywood"));
@@ -64,6 +73,7 @@ public class ForcedReidentifyShazamConfirmTest {
         assertTrue(TaggingWorker.shazamConfirms(t("Cincinnati Pops Orchestra, Erich Kunzel & William Tritt", "Concerto in F: III. Allegro agitato"),
                 t("William Tritt, Cincinnati Pops Orchestra, Erich Kunzel", "Concerto in F for Piano and Orchestra: III. Allegro agitato")));
         assertTrue(TaggingWorker.shazamConfirms(t("Elektrochemie LK", "Schall (Remix)"), t("Elektrochemie LK", "Schall (album version)")));
+        assertTrue(TaggingWorker.shazamConfirms(t("DJ Frank", "The Inside (Extended Mix)"), t("Dj F.r.a.n.k.", "The Inside")));
     }
 
     @Test public void shazamHearingNothingOrAnotherSongDoesNotConfirm() {
