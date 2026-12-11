@@ -28,12 +28,17 @@ echo "✓ JAR installé → $INSTALL_DIR/opentagger.jar"
 
 # 2. Script de lancement
 mkdir -p "$BIN_DIR"
+# Lanceur existant gardé tel quel : il peut avoir été personnalisé (journal console, une seule fenêtre…).
+if [ -e "$BIN_DIR/opentagger" ]; then
+    echo "✓ Lanceur existant gardé → $BIN_DIR/opentagger"
+else
 cat > "$BIN_DIR/opentagger" << 'EOF'
 #!/bin/bash
 exec java -jar "$HOME/.local/share/opentagger/opentagger.jar" "$@"
 EOF
 chmod +x "$BIN_DIR/opentagger"
 echo "✓ Lanceur → $BIN_DIR/opentagger"
+fi
 
 # 3. Icône — le vrai logo OpenTagger (logo.png/logo48.png, à côté de ce script), pas une icône
 # système générique. Avant ce correctif : repli systématique sur audio-x-generic.png (une simple
