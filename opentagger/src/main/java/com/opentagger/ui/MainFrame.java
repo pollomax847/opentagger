@@ -5366,10 +5366,17 @@ public class MainFrame extends JFrame {
      */
     private long lastEmptyRequestTryMs = 0;
 
+    /** Une seule chaîne d'attente à la fois : la relance (toutes les 5 s tant qu'un blocage dure) est maintenant aussi
+     *  demandée par la minuterie de ré-identification ; sans ce drapeau, chaque appel en ajoutait une de plus. */
+    private boolean autoTagFollowUpPending = false;
+
     private void scheduleAutoTaggingFollowUp() {
+        if (autoTagFollowUpPending) return;
+        autoTagFollowUpPending = true;
         javax.swing.Timer t = new javax.swing.Timer(5000, null);
         t.addActionListener(e -> {
             t.stop();
+            autoTagFollowUpPending = false;
             if (WorkerHub.get().current(WorkerHub.TaskKind.TAGGING).isPresent()) return;
             // WorkerHub.submit(TAGGING) lève IllegalStateException si une tâche EN CONFLIT (ex.
             // Transcodage) tourne déjà — startTagging() se protégeait déjà via ce même appel avant
@@ -6908,7 +6915,13 @@ public class MainFrame extends JFrame {
             // retombe dès que TaggingWorker a traité le fichier, identifié ou non).
             int stillForced = 0;
             for (FileEntry fe : tableModel.allEntries()) if (fe.forceReidentify) stillForced++;
-            if (stillForced > REIDENTIFY_CHUNK / 10) return;
+            if (stillForced > REIDENTIFY_CHUNK / 10) {
+                // Tranche prise à l'instant où un lot se terminait (vu le 2026-12-11, 04:08) : ses 2 000 fichiers restaient
+                // PENDING sans aucun lot pour les servir — rien ne relançait le taguage. Relance (attend la fin des blocages).
+                if (WorkerHub.get().current(WorkerHub.TaskKind.TAGGING).isEmpty() && btnTagAll.isEnabled())
+                    scheduleAutoTaggingFollowUp();
+                return;
+            }
             reidentifyRefillRunning = true;
             Thread.ofVirtual().name("reidentify-queue").start(() -> {
                 try {
@@ -7006,6 +7019,7 @@ public class MainFrame extends JFrame {
             String p = (e.currentPath != null ? e.currentPath : e.file.toPath()).toAbsolutePath().toString();
             if (!seenPaths.add(p)) continue;
             TagInfo ti = e.result;
+            if (InfoCompleterWorker.alreadyTried(p, ti)) continue;   // déjà passé cette session : une passe reprend où l'autre s'est arrêtée
             // recordingMbid ajouté séparément d'artistMbid : c'est le champ que teste
             // buildSuggestions() pour le badge "⚠ MBID d'enregistrement manquant" (le plus fréquent
             // en pratique — tout fichier identifié via SongRec/texte sans confirmation MB exacte),
@@ -7068,6 +7082,34 @@ public class MainFrame extends JFrame {
             }
         });
         WorkerHub.get().submit(WorkerHub.TaskKind.INFO_COMPLETER, I18n.t("Passe complète"), w, w::stopNow);
+        // Créneau (2026-12-11) : la passe vise toute la bibliothèque incomplète (paroles, humeur, BPM…) et bloque le taguage
+        // tant qu'elle tourne — vu en direct : 2 000 ré-identifications demandées à 04:08, rien d'identifié jusqu'à 13:20+.
+        // Au-delà de completion.fields.slot_minutes (30), si des fichiers attendent l'identification, elle finit les
+        // fichiers en cours puis s'arrête ; la suivante (après le prochain lot) reprend où celle-ci s'est arrêtée.
+        int slotMin = Config.get().num("completion.fields.slot_minutes", 30);
+        System.out.println("[OT] Passe complète : " + targets.size() + " fichier(s) incomplet(s)"
+                + (slotMin > 0 ? ", créneau de " + slotMin + " min si des fichiers attendent l'identification." : "."));
+        if (slotMin > 0) {
+            long slotEnd = System.currentTimeMillis() + slotMin * 60_000L;
+            javax.swing.Timer slot = new javax.swing.Timer(60_000, null);
+            slot.addActionListener(ev -> {
+                if (w.isDone()) { slot.stop(); return; }
+                if (System.currentTimeMillis() < slotEnd || !identificationWaiting()) return;
+                slot.stop();
+                System.out.println("[OT] Passe complète : fin du créneau de " + slotMin
+                        + " min — des fichiers attendent l'identification, elle reprendra après le prochain lot.");
+                w.stopTakingNew();
+            });
+            slot.start();
+        }
+    }
+
+    /** Des fichiers attendent l'identification : ré-identification demandée ou fichiers PENDING prêts. */
+    private boolean identificationWaiting() {
+        if (java.nio.file.Files.isRegularFile(java.nio.file.Paths.get(Config.configDir(), "reidentify_request.txt"))) return true;
+        for (FileEntry fe : tableModel.allEntries())
+            if (fe.selected && fe.status == FileEntry.Status.PENDING && !fe.awaitingScan) return true;
+        return false;
     }
 
     /**

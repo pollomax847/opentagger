@@ -104,6 +104,21 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
 
     /** À appeler à la place de cancel(true) directement (SwingWorker.cancel() est final) — voir
      *  TaggingWorker.stopNow(), même raison et même correctif. */
+    /** Fin de créneau (MainFrame.autoCompleteIncomplete) : les fichiers en cours finissent normalement, aucun autre n'est
+     *  commencé — contrairement à stopNow(), rien n'est interrompu au milieu d'un ffmpeg/Essentia. */
+    private volatile boolean stopTakingNew = false;
+    public void stopTakingNew() { stopTakingNew = true; }
+
+    /** Fichiers déjà passés dans une Passe complète de cette session, avec le MBID d'enregistrement qu'ils portaient
+     *  (2026-12-11) : sans ça, chaque passe repartait du début de la bibliothèque et refaisait les mêmes fichiers (ceux dont
+     *  les paroles ou l'humeur restent introuvables restent « incomplets » pour toujours) — la passe ne finissait jamais et
+     *  bloquait la ré-identification 9 h+. Un fichier ré-identifié vers un autre enregistrement est repris. */
+    private static final java.util.Map<String, String> TRIED = new ConcurrentHashMap<>();
+    public static boolean alreadyTried(String path, TagInfo ti) {
+        String rec = TRIED.get(path);
+        return rec != null && rec.equals(ti == null ? "" : ti.recordingMbid);
+    }
+
     public void stopNow() {
         ExecutorService p = pool;
         if (p != null) p.shutdownNow();
@@ -155,7 +170,7 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
      *  doInBackground(). */
     private void processOne(FileEntry entry, int fileIdx, int total,
                              MusicBrainzClient mb, LastFmClient lastFm, MetadataCache cache) {
-        if (isCancelled()) return;
+        if (isCancelled() || stopTakingNew) return;
 
         File fichier = entry.currentPath != null
                 ? entry.currentPath.toFile()
@@ -178,6 +193,8 @@ public class InfoCompleterWorker extends SwingWorker<Void, FileEntry> {
         } catch (Exception ex) {
             log(I18n.t("  ✗ erreur: %s", ex.getMessage()));
         }
+        TagInfo after = entry.result;
+        TRIED.put(fichier.getAbsolutePath(), after == null ? "" : after.recordingMbid);
 
         onCount.accept(doneCount.incrementAndGet(), total);
         publish(entry);
