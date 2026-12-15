@@ -126,6 +126,19 @@ class FixPreviewDialog extends JDialog {
             case RG_TRACK_GAIN, RG_ALBUM_GAIN -> "ReplayGain";
             case RG_TRACK_PEAK, RG_ALBUM_PEAK -> I18n.t("Crête");
             case COVER_INFO -> I18n.t("Pochette");
+            case RECORDING_MBID -> I18n.t("Id. MusicBrainz du morceau");
+            case RELEASE_MBID -> I18n.t("Id. MusicBrainz de l'édition");
+            case RELEASE_GROUP_MBID -> I18n.t("Id. MusicBrainz de l'album");
+            case ARTIST_MBID -> I18n.t("Id. MusicBrainz de l'artiste");
+            case ALBUM_ARTIST_MBID -> I18n.t("Id. MusicBrainz de l'artiste de l'album");
+            case RELEASE_TRACK_MBID -> I18n.t("Id. MusicBrainz de la piste");
+            case WORK_MBID -> I18n.t("Id. MusicBrainz de l'œuvre");
+            case ORIGINAL_RELEASE_MBID -> I18n.t("Id. MusicBrainz de l'édition originale");
+            case ACOUSTID_ID -> I18n.t("Id. AcoustID");
+            case ACOUSTID_FINGERPRINT -> I18n.t("Empreinte AcoustID");
+            case ISRC -> "ISRC";
+            case LANGUAGE -> I18n.t("Langue");
+            case COUNTRY, RELEASE_COUNTRY -> I18n.t("Pays");
         };
     }
 }

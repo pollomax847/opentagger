@@ -118,6 +118,7 @@ public final class ContributionQueue {
     /** Envoyer cette empreinte à AcoustID ? Seulement un enregistrement établi sans AcoustID, de la même durée (±30 s). */
     static boolean fingerprintWorthSending(String source, String fingerprint, int durationSec, int mbDurationSec) {
         if (fingerprint == null || fingerprint.isBlank() || durationSec <= 0 || mbDurationSec <= 0) return false;
+        if (IdCase.fingerprintDamaged(fingerprint)) return false;   // passée par un correcteur de majuscules : illisible
         if (source == null || !SOURCES_SENT_TO_ACOUSTID.contains(source)) return false;
         return Math.abs(durationSec - mbDurationSec) <= 30;
     }

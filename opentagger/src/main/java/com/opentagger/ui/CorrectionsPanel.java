@@ -1,6 +1,8 @@
 package com.opentagger.ui;
 
 import com.opentagger.Config;
+import com.opentagger.FolderReleaseAligner;
+import com.opentagger.MusicBrainzClient;
 import com.opentagger.I18n;
 import com.opentagger.ReplayGainAnalyzer;
 import com.opentagger.MetadataCache;
@@ -363,7 +365,9 @@ public class CorrectionsPanel extends JPanel {
             case ALBUM_ARTIST_ODD -> I18n.t("Artiste de l'album sans rapport avec les pistes (mauvais rangement dans Plex)");
             case YEAR_SPLIT -> I18n.t("Années différentes dans un même album");
             case MISSING_TRACKS -> I18n.t("Pistes manquantes dans l'album");
+            case MIXED_EDITIONS -> I18n.t("Album en plusieurs éditions (Plex/Navidrome le coupent en plusieurs albums)");
             case CASE -> I18n.t("Tout en majuscules ou en minuscules");
+            case ID_CASE -> I18n.t("Identifiants mal écrits (majuscules ajoutées par un autre logiciel)");
             case SWAPPED -> I18n.t("Artiste et titre inversés");
             case NO_TRACK -> I18n.t("Numéro de piste manquant");
             case NO_COVER -> I18n.t("Sans pochette");
@@ -386,7 +390,9 @@ public class CorrectionsPanel extends JPanel {
             case ALBUM_ARTIST_ODD -> I18n.t("l'interprète de presque toutes les pistes (jamais pour une compilation)");
             case YEAR_SPLIT -> I18n.t("l'année de la grande majorité des pistes (70 %)");
             case MISSING_TRACKS -> I18n.t("constat seulement : numéros absents jusqu'au nombre de pistes annoncé");
+            case MIXED_EDITIONS -> I18n.t("toutes les pistes du dossier sur l'édition qui les contient toutes (MusicBrainz), puis Enregistrer");
             case CASE -> I18n.t("Majuscule à chaque mot (jamais sur des tags venus de MusicBrainz)");
+            case ID_CASE -> I18n.t("identifiants MusicBrainz/AcoustID en minuscules, ISRC en majuscules, empreinte abîmée retirée");
             case SWAPPED -> I18n.t("remis dans l'ordre du nom de fichier « Artiste - Titre »");
             case NO_TRACK -> I18n.t("numéro pris dans le nom du fichier (« 05 - … »)");
             case NO_COVER -> notRead > 0
@@ -437,6 +443,7 @@ public class CorrectionsPanel extends JPanel {
             case NO_COVER -> report.found(c).stream().filter(e -> imagesWritable(pathOf(e))).toList();
             case MULTI_COVER -> shown(c).stream().filter(e -> imagesWritable(pathOf(e))).toList();
             case COVER_MISMATCH -> List.of();
+            case MIXED_EDITIONS -> report.mixedEditions();
             default -> report.fixes(c);
         };
     }
@@ -473,6 +480,7 @@ public class CorrectionsPanel extends JPanel {
         List<FileEntry> online = Collections.synchronizedList(new ArrayList<>());
         Runnable after = () -> {};
         int busy = 0;
+        Path journal = newJournal(c.name().toLowerCase(Locale.ROOT));
         switch (c) {
             case NO_REPLAYGAIN, MULTI_COVER, NO_COVER -> {
                 String msg = I18n.t("<html><b>%s</b> : traiter %d fichier(s) ?<br>%s — « Arrêter » à tout moment, "
@@ -509,6 +517,29 @@ public class CorrectionsPanel extends JPanel {
                     tasks.add(new Task(dir == null ? "?" : String.valueOf(dir.getFileName()), j -> albumGain(j, writer, album)));
                 }
             }
+            case MIXED_EDITIONS -> {
+                List<List<LibraryChecks.Track<FileEntry>>> groups = report.mixedEditions();
+                String msg = I18n.t("<html><b>%s</b> : examiner %d album(s) ?<br>Pour chacun, MusicBrainz dit quelle édition "
+                        + "contient toutes ses pistes ; celles qui pointent ailleurs y sont rattachées (même morceau, jamais un "
+                        + "autre).<br>Rien n'est écrit tout de suite : ces fichiers redeviennent « identifiés », tu vérifies, "
+                        + "puis <b>Enregistrer</b>.</html>", label(c), groups.size());
+                if (JOptionPane.showConfirmDialog(this, msg, I18n.t("Corriger"), JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
+                FolderReleaseAligner.Lookup lookup = editionLookup();
+                Queue<Staged> staged = new java.util.concurrent.ConcurrentLinkedQueue<>();
+                for (List<LibraryChecks.Track<FileEntry>> g : groups) {
+                    List<Snapshot> free = new ArrayList<>();
+                    for (LibraryChecks.Track<FileEntry> tr : g) {
+                        FileEntry e = tr.ref();
+                        if (busy(e)) { busy++; continue; }
+                        free.add(new Snapshot(e, tr.path(), e.status, e.result, tagsOf(e).copy()));
+                    }
+                    if (free.size() < 2) continue;
+                    Path dir = free.get(0).path().getParent();
+                    tasks.add(new Task(dir == null || dir.getFileName() == null ? "?" : dir.getFileName().toString(),
+                            j -> alignEditions(j, lookup, free, staged)));
+                }
+                after = () -> STAGED_EDITIONS.put(journal.getFileName().toString(), stageEditions(staged));
+            }
             default -> {
                 // Comme le Case Checker de MediaMonkey : tout est montré « avant → après » et décochable avant d'écrire.
                 List<Fix<FileEntry>> chosen = FixPreviewDialog.choose(this, label(c), howFixed(c, report), report.fixes(c),
@@ -520,7 +551,113 @@ public class CorrectionsPanel extends JPanel {
                 }
             }
         }
-        run(label(c), tasks, busy, newJournal(c.name().toLowerCase(Locale.ROOT)), after);
+        run(label(c), tasks, busy, journal, after);
+    }
+
+    // ── Album en plusieurs éditions ──────────────────────────────────────────
+
+    /** Un fichier tel qu'il était quand on a lancé la correction (pour ne rien écraser s'il change entre-temps). */
+    private record Snapshot(FileEntry e, Path path, FileEntry.Status status, TagInfo result, TagInfo tags) {}
+    /** Nouveaux tags d'un fichier, à poser sur l'EDT. */
+    private record Staged(Snapshot from, TagInfo tags) {}
+
+    /** MusicBrainz, avec un cache pour toute la passe (plusieurs albums d'un même artiste partagent des éditions). */
+    private static FolderReleaseAligner.Lookup editionLookup() {
+        MusicBrainzClient mb = new MusicBrainzClient();
+        Map<String, Optional<MusicBrainzClient.ReleaseTracklist>> releases = new java.util.concurrent.ConcurrentHashMap<>();
+        return new FolderReleaseAligner.Lookup() {
+            @Override public MusicBrainzClient.ReleaseTracklist release(String id) {
+                return releases.computeIfAbsent(id.toLowerCase(Locale.ROOT), k -> {
+                    try { return Optional.ofNullable(mb.lookupRelease(k)); } catch (Exception ex) { return Optional.empty(); }
+                }).orElse(null);
+            }
+            @Override public List<MusicBrainzClient.GroupRelease> releasesOfGroup(String rg) throws Exception {
+                return mb.releasesOfGroup(rg);
+            }
+        };
+    }
+
+    /** Éditions examinées au-delà de celles déjà présentes, quand aucune de celles-ci ne contient tout l'album. */
+    private static final int EDITION_LOOKUPS = 4;
+
+    /** En arrière-plan : la parution qui contient l'album, et les nouveaux tags de chaque fichier à rattacher. */
+    private static Map<FileEntry, Map<Field, String>> alignEditions(Journal j, FolderReleaseAligner.Lookup lookup,
+                                                                    List<Snapshot> files, Queue<Staged> staged) throws Exception {
+        List<FolderReleaseAligner.FileTrack> tracks = new ArrayList<>();
+        Map<String, Snapshot> byId = new HashMap<>();
+        for (Snapshot s : files) {
+            String id = s.path().toString();
+            byId.put(id, s);
+            TagInfo t = s.tags();
+            boolean movable = !MetadataCache.SOURCE_DISCID.equals(t.identificationSource);
+            tracks.add(new FolderReleaseAligner.FileTrack(id, t.title, t.artist, t.durationSec, intOrZero(t.track),
+                    intOrZero(t.discNo), t.recordingMbid, t.releaseMbid, t.releaseGroupMbid, t.album, movable));
+        }
+        FolderReleaseAligner.Plan plan = FolderReleaseAligner.plan(tracks, lookup, EDITION_LOOKUPS);
+        if (plan == null) return Map.of();
+        for (var mv : plan.moves().entrySet()) {
+            Snapshot s = byId.get(mv.getKey());
+            if (s == null) continue;
+            TagInfo t = s.tags().copy();
+            TaggingWorker.moveToEdition(t, plan.release(), mv.getValue());
+            // Trace seulement : rien n'est écrit sur le disque avant l'Enregistrement (voir undoLast, ligne ignorée).
+            j.line(s.path(), "RELEASE", nz(s.tags().releaseMbid), nz(t.releaseMbid), true);
+            staged.add(new Staged(s, t));
+        }
+        System.out.println("[OT] À corriger — même édition pour « " + plan.release().album() + " » ["
+                + plan.release().releaseMbid() + "] : " + plan.moves().size() + " fichier(s) rattaché(s), "
+                + plan.explained() + "/" + plan.total() + " pistes dessus");
+        return Map.of();
+    }
+
+    /** Éditions préparées en mémoire par journal de correction, pour que « Annuler la dernière correction » les retire
+     *  tant qu'elles ne sont pas enregistrées (rien d'autre à remettre : le disque n'a pas été touché). */
+    private static final Map<String, List<Staged>> STAGED_EDITIONS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Sur l'EDT : les fichiers rattachés redeviennent « identifiés », à enregistrer — sauf ceux qu'une autre tâche a pris.
+     *  @return ceux qui l'ont été */
+    private List<Staged> stageEditions(Queue<Staged> staged) {
+        List<Staged> applied = new ArrayList<>();
+        int n = 0, changed = 0;
+        for (Staged st; (st = staged.poll()) != null; ) {
+            FileEntry e = st.from().e();
+            if (busy(e) || e.status != st.from().status() || e.result != st.from().result() || e.forceReidentify) { changed++; continue; }
+            e.result = st.tags();
+            e.status = FileEntry.Status.IDENTIFIED;
+            e.message = I18n.t("Même édition que le reste de l'album — à enregistrer");
+            tableModel.update(e);
+            applied.add(st);
+            n++;
+        }
+        if (n == 0 && changed == 0) return applied;
+        String msg = I18n.t("Album en plusieurs éditions : %d fichier(s) rattaché(s) à l'édition de leur album — vérifie puis "
+                + "« Enregistrer ».", n) + (changed > 0 ? I18n.t(" (%d modifié(s) entre-temps, laissé(s) tels quels)", changed) : "");
+        afterAnalysis = msg;
+        owner.setStatus(msg);
+        return applied;
+    }
+
+    /** Annule des éditions préparées et pas encore enregistrées. @return nombre de fichiers remis comme avant */
+    private int unstageEditions(List<Staged> applied) {
+        int n = 0;
+        for (Staged st : applied) {
+            FileEntry e = st.from().e();
+            if (e.status != FileEntry.Status.IDENTIFIED || e.result != st.tags()) continue;   // enregistré ou repris depuis
+            e.result = st.from().result();
+            e.status = st.from().status();
+            e.message = "";
+            tableModel.update(e);
+            n++;
+        }
+        return n;
+    }
+
+    private static int intOrZero(String s) {
+        if (s == null) return 0;
+        String d = s.trim();
+        int slash = d.indexOf('/');
+        if (slash >= 0) d = d.substring(0, slash).trim();
+        try { return Integer.parseInt(d); } catch (NumberFormatException ex) { return 0; }
     }
 
     /** En cours de traitement par le taguage, ou retiré de la liste depuis l'analyse : laissé pour plus tard. */
@@ -722,8 +859,8 @@ public class CorrectionsPanel extends JPanel {
                     if (Files.size(journalFile) == 0) Files.deleteIfExists(journalFile);
                 } catch (IOException ignored) {}
                 afterAnalysis = msg;
+                after.run();   // avant la nouvelle analyse : elle doit voir ce que la passe a préparé en mémoire
                 refresh();
-                after.run();
             }
         };
         WorkerHub.get().submit(WorkerHub.TaskKind.LIBRARY_FIX, I18n.t("Corrections (%s)", what), worker, () -> stopRequested = true);
@@ -768,10 +905,21 @@ public class CorrectionsPanel extends JPanel {
         try {
             for (String l : Files.readAllLines(journal, StandardCharsets.UTF_8)) {
                 String[] f = l.split("\t", -1);
-                if (f.length >= 5 && !f[1].startsWith("RG_")) lines.add(f);   // un volume calculé n'a rien à « remettre »
+                // Un volume calculé n'a rien à « remettre » ; une édition préparée en mémoire se retire à part.
+                if (f.length >= 5 && !f[1].startsWith("RG_") && !f[1].equals("RELEASE")) lines.add(f);
             }
         } catch (IOException ex) {
             lblStatus.setText(I18n.t("Journal illisible : %s", ex.getMessage()));
+            return;
+        }
+        List<Staged> editions = STAGED_EDITIONS.remove(journal.getFileName().toString());
+        if (editions != null && lines.isEmpty()) {
+            int n = unstageEditions(editions);
+            markUndone(journal);
+            updateButtons();
+            lblStatus.setText(I18n.t("%d fichier(s) remis sur leur ancienne édition (%d déjà enregistré(s) : à corriger à nouveau "
+                    + "si besoin).", n, editions.size() - n));
+            refresh();
             return;
         }
         if (lines.isEmpty()) {
@@ -797,6 +945,7 @@ public class CorrectionsPanel extends JPanel {
             memory.put(f[0], "mémoire".equals(f[4]));
             switch (f[1]) {
                 case "COVER_ADDED" -> addedCover.add(f[0]);
+                case "RELEASE" -> { }   // édition préparée en mémoire : jamais écrite par la correction elle-même
                 case "COVER_REMOVED" -> {
                     String[] im = f[2].split("\\|", -1);
                     try {

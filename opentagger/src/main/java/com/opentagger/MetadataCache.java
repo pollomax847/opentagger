@@ -892,6 +892,38 @@ public class MetadataCache implements AutoCloseable {
         });
     }
 
+    /** Une ligne de scan_cache avec son chemin. */
+    public record ScanCacheRow(String path, long mtime, long size, TagInfo tagInfo) {}
+
+    /**
+     * Lignes de scan_cache des fichiers placés DIRECTEMENT dans {@code dir} (pas dans ses sous-dossiers) — lecture par plage
+     * de la clé primaire, sans parcourir toute la table. Les lignes peuvent être périmées (fichier déplacé, ou réécrit depuis
+     * le dernier scan) : l'appelant compare mtime au fichier réel.
+     */
+    public synchronized List<ScanCacheRow> scanCacheInDir(String dir) {
+        List<ScanCacheRow> out = new java.util.ArrayList<>();
+        if (conn == null || dir == null || dir.isBlank()) return out;
+        String prefix = dir.endsWith(java.io.File.separator) ? dir : dir + java.io.File.separator;
+        String upper = prefix.substring(0, prefix.length() - 1) + (char) (prefix.charAt(prefix.length() - 1) + 1);
+        try (PreparedStatement ps = conn.prepareStatement("SELECT path, mtime, size, json FROM scan_cache WHERE path >= ? AND path < ?")) {
+            ps.setString(1, prefix);
+            ps.setString(2, upper);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String path = rs.getString(1);
+                    if (path.indexOf(java.io.File.separatorChar, prefix.length()) >= 0) continue;   // sous-dossier
+                    try {
+                        TagInfo ti = TagReader.dropPlaceholders(mapper.readValue(rs.getString(4), TagInfo.class));
+                        out.add(new ScanCacheRow(path, rs.getLong(2), rs.getLong(3), ti));
+                    } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception e) {
+            LOG.fine("scanCacheInDir: " + e.getMessage());
+        }
+        return out;
+    }
+
     public synchronized void putScanCache(String path, long mtime, long size, TagInfo ti) {
         if (conn == null || path == null) return;
         String json;

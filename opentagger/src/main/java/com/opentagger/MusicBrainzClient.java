@@ -936,6 +936,36 @@ public class MusicBrainzClient {
         return out;
     }
 
+    /** Une édition d'un groupe de parutions (voir {@link #releasesOfGroup}). */
+    public record GroupRelease(String releaseMbid, String title, String status, String country, String date,
+                               java.util.List<String> formats, java.util.List<Integer> trackCounts) {
+        public int totalTracks() { int n = 0; for (int c : trackCounts) n += c; return n; }
+    }
+
+    /** Toutes les éditions (jusqu'à 100) d'un groupe de parutions, avec statut, pays, date, supports et nombre de pistes —
+     *  pour trouver l'édition qui contient TOUS les morceaux d'un dossier dont les pistes sont éparpillées sur plusieurs. */
+    public List<GroupRelease> releasesOfGroup(String releaseGroupMbid) throws Exception {
+        if (releaseGroupMbid == null || releaseGroupMbid.isBlank()) return List.of();
+        String url = mbBaseUrl() + "/release?release-group=" + URLEncoder.encode(releaseGroupMbid.trim().toLowerCase(java.util.Locale.ROOT),
+                StandardCharsets.UTF_8) + "&inc=media&limit=100&fmt=json";
+        HttpResponse<String> response = getWithRetry(url);
+        if (response == null) return List.of();
+        List<GroupRelease> out = new ArrayList<>();
+        for (JsonNode rel : mapper.readTree(response.body()).path("releases")) {
+            List<Integer> counts = new ArrayList<>();
+            List<String> formats = new ArrayList<>();
+            for (JsonNode medium : rel.path("media")) {
+                counts.add(medium.path("track-count").asInt(0));
+                String f = JsonText.of(medium.path("format"), "").trim();
+                if (!f.isBlank()) formats.add(f);
+            }
+            out.add(new GroupRelease(JsonText.of(rel.path("id"), "").trim(), JsonText.of(rel.path("title"), "").trim(),
+                    JsonText.of(rel.path("status"), "").trim(), JsonText.of(rel.path("country"), "").trim(),
+                    JsonText.of(rel.path("date"), "").trim(), formats, counts));
+        }
+        return out;
+    }
+
     /** Releases qui portent EXACTEMENT ce Disc ID (calculé depuis les secteurs réels d'un CD physique, voir
      *  {@code CdRipper.Toc.discId()}). Liste vide si le disque n'est pas connu de MusicBrainz (HTTP 404). */
     public List<DiscIdCandidate> lookupByDiscId(String discId) throws Exception {
@@ -1054,7 +1084,7 @@ public class MusicBrainzClient {
         // JSON déjà récupéré ici, juste jamais lu pour ces champs avant ce correctif (comparé à
         // Picard sur un même fichier : pays/code-barres/statut/label/catalogue/script/MBID artiste
         // release manquaient systématiquement alors que MusicBrainz les fournit bel et bien).
-        String url = mbBaseUrl() + "/release/" + releaseMbid.trim()
+        String url = mbBaseUrl() + "/release/" + releaseMbid.trim().toLowerCase(java.util.Locale.ROOT)   // voir IdCase
                 + "?fmt=json&inc=recordings+artist-credits+release-groups+labels";
 
         String body = getBodyCached(url);

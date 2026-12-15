@@ -47,7 +47,7 @@ final class RuleModes {
     /** Les règles qui savent corriger seules ; les autres ne font qu'un constat (à identifier, à vérifier à l'œil). */
     static boolean canAuto(Check c) {
         return switch (c) {
-            case NO_TITLE, NO_ARTIST, NO_ALBUM, COVER_MISMATCH, MISSING_TRACKS -> false;
+            case NO_TITLE, NO_ARTIST, NO_ALBUM, COVER_MISMATCH, MISSING_TRACKS, MIXED_EDITIONS -> false;
             default -> true;
         };
     }

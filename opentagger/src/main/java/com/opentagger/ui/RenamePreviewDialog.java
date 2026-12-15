@@ -237,7 +237,7 @@ public class RenamePreviewDialog extends JDialog {
                     // compte tenu de la collision) : le total annoncé ne correspondait pas à ce qui
                     // se passait vraiment une fois "Appliquer" cliqué — trouvé en direct 2026-08-01.
                     String cheminSansExt = newName.substring(0, newName.length() - ext.length());
-                    Path resolved = FileRenamer.previewTarget(current, root, cheminSansExt, ext);
+                    Path resolved = FileRenamer.previewTarget(current, root, cheminSansExt, ext, e.activeTags());
                     if (resolved == null) {
                         result.add(new PreviewRow(e, current.toString(), curName,
                             current.toString(), RowState.ALREADY_OK, ""));

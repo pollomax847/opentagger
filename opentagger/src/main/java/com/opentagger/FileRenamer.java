@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 /**
@@ -189,6 +190,7 @@ public class FileRenamer {
         chemin = resolveExistingDirs(rootDir, chemin);
         chemin = keepVinylNumber(chemin, nom);
         chemin = stayInCompilationFolder(fichier, rootDir, chemin);
+        chemin = uniqueAlbumFolder(fichier, rootDir, chemin, info);
 
         Path cible = rootDir.resolve(chemin + ext).normalize();
         if (cible.equals(fichier)) return null;
@@ -227,6 +229,7 @@ public class FileRenamer {
             }
 
             moveFile(fichier, cible);
+            rememberAlbum(cible.getParent(), info);
             moveMatchingLrc(fichier, nom, cible);
             moveLocalCoverIfPresent(fichier.getParent(), cible.getParent());
         }
@@ -328,9 +331,15 @@ public class FileRenamer {
      *  @return null si rien à faire (déjà au bon nom, ou variante de collision déjà occupée par ce
      *          fichier lui-même) — même contrat que rename(). */
     public static Path previewTarget(Path fichier, Path rootDir, String cheminSansExt, String ext) {
+        return previewTarget(fichier, rootDir, cheminSansExt, ext, null);
+    }
+
+    /** Idem, avec les tags du fichier : un album homonyme déjà rangé est alors pris en compte (voir {@link #uniqueAlbumFolder}). */
+    public static Path previewTarget(Path fichier, Path rootDir, String cheminSansExt, String ext, TagInfo info) {
         cheminSansExt = resolveExistingDirs(rootDir, cheminSansExt);
         cheminSansExt = keepVinylNumber(cheminSansExt, fichier.getFileName().toString());
         cheminSansExt = stayInCompilationFolder(fichier, rootDir, cheminSansExt);
+        cheminSansExt = uniqueAlbumFolder(fichier, rootDir, cheminSansExt, info);
         Path cible = rootDir.resolve(cheminSansExt + ext).normalize();
         if (cible.equals(fichier)) return null;
         if (Files.exists(cible)) {
@@ -493,6 +502,149 @@ public class FileRenamer {
             Map<String, String> idx = DIR_INDEX.get(d.getParent());
             if (idx != null) idx.putIfAbsent(folderKey(d.getFileName().toString()), d.getFileName().toString());
         }
+    }
+
+    // ── Albums homonymes (idée du %aunique de beets, réécrite) ─────────────────
+    // Deux albums DIFFÉRENTS d'un même artiste portant le même nom (« Peter Gabriel » 1977 et 1978, un single et l'album
+    // du même nom…) finissaient dans un seul dossier : Plex/Navidrome et les lecteurs par dossier les mélangeaient. Un
+    // fichier qui ARRIVE dans un dossier d'album déjà occupé par un autre groupe de parutions MusicBrainz va maintenant
+    // dans « Album [année] » (ou [type], ou le début de l'identifiant si rien d'autre ne les distingue). Jamais pour un
+    // fichier déjà rangé dans ce dossier (on ne coupe pas un dossier existant), ni quand les fichiers du dossier n'ont pas
+    // d'identifiant (on ne sait pas). Même album (même groupe, autre édition) : même dossier, comme avant.
+
+    /** Ce qu'on sait des albums d'un dossier (quelques fichiers lus) : groupes de parutions, années, types. */
+    private record DirAlbums(Set<String> groups, Set<String> years, Set<String> types) {
+        static DirAlbums empty() { return new DirAlbums(ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet()); }
+    }
+    private static final Map<Path, DirAlbums> DIR_ALBUMS = new ConcurrentHashMap<>();
+    private static final Map<Path, Long> DIR_ALBUMS_TS = new ConcurrentHashMap<>();
+    /** Fichiers lus au plus par dossier (≈ 1 s chacun sur MyBook), une fois toutes les 10 min. */
+    private static final int ALBUM_SAMPLE = 3;
+    private static final java.util.regex.Pattern DISC_DIR = java.util.regex.Pattern.compile("(?i)(disc|disque|cd)\\s*\\d+");
+
+    static String uniqueAlbumFolder(Path fichier, Path rootDir, String chemin, TagInfo info) {
+        if (fichier == null || rootDir == null || chemin == null || info == null || !Config.get().albumUniqueFolders()) return chemin;
+        String rg = idKey(info.releaseGroupMbid);
+        if (rg.isEmpty()) return chemin;
+        String[] parts = chemin.split("/");
+        if (parts.length < 2) return chemin;
+        int albumIdx = parts.length - 2;
+        if (albumIdx >= 1 && DISC_DIR.matcher(parts[albumIdx].trim()).matches()) albumIdx--;
+        if (parts[albumIdx].equalsIgnoreCase("Compilations")) return chemin;
+        Path albumDir = rootDir;
+        for (int i = 0; i <= albumIdx; i++) albumDir = albumDir.resolve(parts[i]);
+        albumDir = albumDir.toAbsolutePath().normalize();
+        Path parent = fichier.toAbsolutePath().normalize().getParent();
+        Path current = parent != null && parent.getFileName() != null && DISC_DIR.matcher(parent.getFileName().toString().trim()).matches()
+                ? parent.getParent() : parent;
+        if (albumDir.equals(current)) return chemin;   // déjà rangé là : on ne coupe pas un dossier existant
+        DirAlbums there = albumsIn(albumDir);
+        if (there.groups().isEmpty() || there.groups().contains(rg)) return chemin;
+        String base = parts[albumIdx];
+        for (String suffix : suffixes(info, there)) {
+            String name = base + " [" + suffix + "]";
+            Path cand = albumDir.resolveSibling(name);
+            DirAlbums inCand = cand.equals(current) ? null : albumsIn(cand);
+            if (inCand == null || inCand.groups().isEmpty() || inCand.groups().contains(rg)) {
+                parts[albumIdx] = name;
+                System.out.println("[OT] Album homonyme : « " + base + " » contient déjà un autre album → « " + name + " »");
+                return String.join("/", parts);
+            }
+        }
+        return chemin;
+    }
+
+    /** Distinctions possibles, la plus parlante d'abord, en écartant celles que l'album déjà là partage. */
+    private static List<String> suffixes(TagInfo info, DirAlbums there) {
+        List<String> out = new ArrayList<>();
+        String year = yearOf(info);
+        if (!year.isEmpty() && !there.years().contains(year)) out.add(year);
+        String type = typeOf(info);
+        if (!type.isEmpty() && !there.types().contains(type.toLowerCase(Locale.ROOT))) out.add(type);
+        String rg = idKey(info.releaseGroupMbid);
+        out.add(rg.substring(0, Math.min(8, rg.length())));
+        return out;
+    }
+
+    private static String yearOf(TagInfo t) {
+        for (String y : new String[]{t.originalYear, t.year}) {
+            if (y != null && y.trim().length() >= 4 && y.trim().substring(0, 4).matches("\\d{4}")) return y.trim().substring(0, 4);
+        }
+        return "";
+    }
+
+    /** Premier type MusicBrainz (« single;live » → « Single »), lettres seulement. */
+    private static String typeOf(TagInfo t) {
+        String ty = t.releaseType == null ? "" : t.releaseType.split("[;,/]")[0].replaceAll("[^\\p{L} ]", "").trim();
+        if (ty.isEmpty()) return "";
+        return ty.length() <= 2 ? ty.toUpperCase(Locale.ROOT) : Character.toUpperCase(ty.charAt(0)) + ty.substring(1).toLowerCase(Locale.ROOT);
+    }
+
+    private static String idKey(String id) { return id == null ? "" : id.trim().toLowerCase(Locale.ROOT); }
+
+    /** Albums d'un dossier (et de ses sous-dossiers « Disc NN »), d'après quelques fichiers. Vide s'il n'existe pas. */
+    private static DirAlbums albumsIn(Path dir) {
+        long now = System.currentTimeMillis();
+        DirAlbums known = DIR_ALBUMS.get(dir);
+        Long ts = DIR_ALBUMS_TS.get(dir);
+        if (known != null && ts != null && now - ts < DIR_INDEX_TTL_MS) return known;
+        DirAlbums found = DirAlbums.empty();
+        if (Files.isDirectory(dir)) {
+            List<Path> audio = new ArrayList<>();
+            List<Path> discs = new ArrayList<>();
+            try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
+                for (Path p : ds) {
+                    String n = p.getFileName().toString();
+                    if (n.startsWith("._")) continue;
+                    if (AUDIO_EXT.matcher(n).find()) audio.add(p);
+                    else if (DISC_DIR.matcher(n.trim()).matches()) discs.add(p);
+                }
+            } catch (IOException | DirectoryIteratorException e) { /* illisible : rien de connu */ }
+            for (Path d : discs) {
+                if (audio.size() >= ALBUM_SAMPLE) break;
+                try (DirectoryStream<Path> ds = Files.newDirectoryStream(d)) {
+                    for (Path p : ds) {
+                        String n = p.getFileName().toString();
+                        if (!n.startsWith("._") && AUDIO_EXT.matcher(n).find()) audio.add(p);
+                    }
+                } catch (IOException | DirectoryIteratorException e) { /* idem */ }
+            }
+            audio.sort(Comparator.comparing(p -> p.getFileName().toString()));
+            for (Path p : audio.subList(0, Math.min(ALBUM_SAMPLE, audio.size()))) {
+                try { add(found, TagReader.read(p.toFile())); } catch (Exception e) { /* fichier illisible */ }
+            }
+        }
+        DIR_ALBUMS.put(dir, found);
+        DIR_ALBUMS_TS.put(dir, now);
+        return found;
+    }
+
+    private static void add(DirAlbums a, TagInfo t) {
+        if (t == null || idKey(t.releaseGroupMbid).isEmpty()) return;
+        a.groups().add(idKey(t.releaseGroupMbid));
+        String y = yearOf(t);
+        if (!y.isEmpty()) a.years().add(y);
+        String ty = typeOf(t);
+        if (!ty.isEmpty()) a.types().add(ty.toLowerCase(Locale.ROOT));
+    }
+
+    /** Le fichier vient d'arriver dans {@code dir} : son album compte pour les suivants (sans relire le dossier). */
+    private static void rememberAlbum(Path dir, TagInfo info) {
+        if (dir == null || info == null) return;
+        Path d = dir.toAbsolutePath().normalize();
+        if (d.getFileName() != null && DISC_DIR.matcher(d.getFileName().toString().trim()).matches() && d.getParent() != null) d = d.getParent();
+        DirAlbums known = DIR_ALBUMS.get(d);
+        if (known != null) add(known, info);
+    }
+
+    /** Pour les tests : oublie ce qui a été lu. */
+    static void forgetAlbums() { DIR_ALBUMS.clear(); DIR_ALBUMS_TS.clear(); }
+
+    /** Pour les tests : {@code dir} contient un fichier de cet album (sans lire le disque). */
+    static void knowAlbum(Path dir, TagInfo t) {
+        Path d = dir.toAbsolutePath().normalize();
+        add(DIR_ALBUMS.computeIfAbsent(d, k -> DirAlbums.empty()), t);
+        DIR_ALBUMS_TS.put(d, System.currentTimeMillis());
     }
 
     // ── Évaluation JavaScript (Nashorn) ───────────────────────────────────────

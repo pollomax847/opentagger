@@ -90,11 +90,59 @@ public final class TagEnrichment {
      */
     public static Path resolveCover(TagInfo ti, File audioFile, CaaClient caa, FanArtClient fanArt,
                                      DeezerClient deezer, MetadataCache cache) {
+        int min = Config.get().coverMinSize();
+        Path best = null;
+        long bestArea = -1;
+        String bestWhat = "";
         for (String provider : Config.get().coverProviderOrder()) {
             Path cover = tryProvider(provider.trim(), ti, audioFile, caa, fanArt, deezer, cache);
-            if (cover != null) return cover;
+            if (cover == null) continue;
+            int[] wh = min > 0 ? imageSize(cover) : null;
+            // Taille illisible (format que Java ne décode pas) : prise telle quelle, comme avant.
+            if (wh == null || coverLargeEnough(wh[0], wh[1], min)) {
+                if (best != null && !best.equals(cover)) discardTemporaryCover(best);
+                return cover;
+            }
+            long area = (long) wh[0] * wh[1];
+            if (area > bestArea) {
+                if (best != null) discardTemporaryCover(best);
+                best = cover;
+                bestArea = area;
+                bestWhat = provider.trim() + " " + wh[0] + "×" + wh[1];
+            } else {
+                discardTemporaryCover(cover);
+            }
         }
-        return null;
+        if (best != null)
+            System.out.println("[OT] Pochette : aucune d'au moins " + min + " px carrée pour « " + ti.album
+                    + " », la plus grande est gardée (" + bestWhat + ")");
+        return best;
+    }
+
+    /** Comme le minwidth/enforce_ratio de fetchart (beets) : assez grande, et à peu près carrée (une vignette de vidéo
+     *  16:9 ou une photo d'artiste n'est pas une pochette). */
+    static boolean coverLargeEnough(int w, int h, int min) {
+        if (w <= 0 || h <= 0) return false;
+        if (Math.min(w, h) < min) return false;
+        return Math.min(w, h) * 10 >= Math.max(w, h) * 8;   // au plus 25 % plus large que haute (ou l'inverse)
+    }
+
+    /** Largeur et hauteur lues dans l'en-tête de l'image (sans la décoder), ou null. */
+    static int[] imageSize(Path image) {
+        try (javax.imageio.stream.ImageInputStream in = javax.imageio.ImageIO.createImageInputStream(image.toFile())) {
+            if (in == null) return null;
+            java.util.Iterator<javax.imageio.ImageReader> readers = javax.imageio.ImageIO.getImageReaders(in);
+            if (!readers.hasNext()) return null;
+            javax.imageio.ImageReader r = readers.next();
+            try {
+                r.setInput(in, true, true);
+                return new int[]{r.getWidth(0), r.getHeight(0)};
+            } finally {
+                r.dispose();
+            }
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static Path tryProvider(String provider, TagInfo ti, File audioFile,

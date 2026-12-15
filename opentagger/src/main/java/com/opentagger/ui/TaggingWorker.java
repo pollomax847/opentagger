@@ -4156,7 +4156,139 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 publish(e);
             }
         }
+        alignWithSavedSiblings(queue);
     }
+
+    /**
+     * Les pistes de ce lot rejoignent l'édition sur laquelle sont DÉJÀ enregistrées les autres pistes de leur dossier (même
+     * nom d'album) quand leur morceau y figure — voir {@link FolderReleaseAligner}. Sans ça, la cohérence d'album ne voyait
+     * que les fichiers du lot : une piste ré-identifiée seule (file « Tout réidentifier », par paquets de 2 000) ou un dossier
+     * tagué en plusieurs fois gardait l'édition que son empreinte désignait — 935 dossiers mélangés mesurés le 2026-12-15
+     * (« High Hopes » : piste 1 sur le single, 2-8 et 11 sur l'édition brésilienne, 9 sur la canadienne). Les fichiers déjà
+     * enregistrés ne bougent pas ici (la correction « Album en plusieurs éditions » des Rapports s'en charge).
+     */
+    private void alignWithSavedSiblings(List<FileEntry> queue) {
+        java.util.Map<File, List<FileEntry>> byParent = new java.util.LinkedHashMap<>();
+        for (FileEntry e : queue) {
+            if (e.status != FileEntry.Status.IDENTIFIED || e.result == null || e.result.releaseMbid == null
+                    || e.result.releaseMbid.isBlank()) continue;
+            File f = e.currentPath != null ? e.currentPath.toFile() : e.file;
+            if (f.getParentFile() != null) byParent.computeIfAbsent(f.getParentFile(), k -> new ArrayList<>()).add(e);
+        }
+        if (byParent.isEmpty()) return;
+        siblingReads = 0;
+        FolderReleaseAligner.Lookup lookup = new FolderReleaseAligner.Lookup() {
+            @Override public MusicBrainzClient.ReleaseTracklist release(String id) {
+                return pinnedTracklistCache.computeIfAbsent(id.toLowerCase(java.util.Locale.ROOT), mbid -> {
+                    try { return mb.lookupRelease(mbid); } catch (Exception ex) { return null; }
+                });
+            }
+        };
+        for (var en : byParent.entrySet()) {
+            if (isCancelled()) return;
+            java.util.Set<String> inBatch = new java.util.HashSet<>();
+            java.util.Map<String, FileEntry> byId = new java.util.HashMap<>();
+            List<FolderReleaseAligner.FileTrack> files = new ArrayList<>();
+            for (FileEntry e : en.getValue()) {
+                File f = e.currentPath != null ? e.currentPath.toFile() : e.file;
+                String id = f.getAbsolutePath();
+                inBatch.add(id);
+                byId.put(id, e);
+                TagInfo t = e.result;
+                boolean movable = !MetadataCache.SOURCE_DISCID.equals(t.identificationSource)
+                        && !MetadataCache.isAlbumSource(t.identificationSource);
+                files.add(new FolderReleaseAligner.FileTrack(id, t.title, t.artist, e.current != null ? e.current.durationSec : 0,
+                        intOrZero(t.track), intOrZero(t.discNo), t.recordingMbid, t.releaseMbid, t.releaseGroupMbid, t.album, movable));
+            }
+            // Les autres fichiers du dossier, d'après le cache du scan (aucune lecture disque) : s'ils ne montrent aucun
+            // mélange d'éditions, rien à faire. Sinon seulement, ceux réécrits depuis le scan sont relus (l'Enregistrement
+            // ne met pas ce cache à jour), dans la limite de SIBLING_READS par lot (≈ 1 s par fichier sur MyBook).
+            List<MetadataCache.ScanCacheRow> rows = new ArrayList<>();
+            List<FolderReleaseAligner.FileTrack> stale = new ArrayList<>(files);
+            for (MetadataCache.ScanCacheRow row : cache.scanCacheInDir(en.getKey().getAbsolutePath())) {
+                if (inBatch.contains(row.path()) || row.tagInfo() == null) continue;
+                TagInfo t = row.tagInfo();
+                if (t.releaseMbid == null || t.releaseMbid.isBlank()) continue;
+                rows.add(row);
+                stale.add(siblingTrack(row.path(), t));
+            }
+            if (rows.isEmpty()) continue;   // dossier entièrement dans ce lot : la passe ci-dessus s'en est occupée
+            if (FolderReleaseAligner.mixedGroups(stale).isEmpty()) continue;
+            int saved = 0;
+            for (MetadataCache.ScanCacheRow row : rows) {
+                TagInfo t = row.tagInfo();
+                File f = new File(row.path());
+                if (!f.isFile()) continue;
+                if (f.lastModified() != row.mtime()) {
+                    if (siblingReads >= SIBLING_READS) { t = null; }
+                    else { siblingReads++; t = TagReader.read(f); }   // réécrit depuis le dernier scan : le disque fait foi
+                    if (t == null) { saved = -1; break; }             // pas relu : on ne décide pas sur des tags périmés
+                    if (t.releaseMbid == null || t.releaseMbid.isBlank()) continue;
+                }
+                files.add(siblingTrack(row.path(), t));
+                saved++;
+            }
+            if (saved <= 0) continue;
+            for (List<FolderReleaseAligner.FileTrack> group : FolderReleaseAligner.mixedGroups(files)) {
+                if (group.stream().noneMatch(FolderReleaseAligner.FileTrack::movable)) continue;
+                FolderReleaseAligner.Plan plan = FolderReleaseAligner.plan(group, lookup, 0);
+                if (plan == null) continue;
+                for (var mv : plan.moves().entrySet()) {
+                    FileEntry e = byId.get(mv.getKey());
+                    if (e == null) continue;
+                    String before = e.result.album + " [" + shortId(e.result.releaseMbid) + "]";
+                    moveToEdition(e.result, plan.release(), mv.getValue());
+                    log(I18n.t("  Même édition que le reste du dossier → %s : %s → « %s » [%s] (%d/%d pistes du dossier dessus)",
+                            e.filename(), before, plan.release().album(), shortId(plan.release().releaseMbid()),
+                            plan.explained(), plan.total()));
+                    publish(e);
+                }
+            }
+        }
+    }
+
+    /** Fichiers voisins relus pendant une passe d'alignement (voir {@link #alignWithSavedSiblings}). */
+    private static final int SIBLING_READS = 60;
+    private int siblingReads;
+
+    private static FolderReleaseAligner.FileTrack siblingTrack(String path, TagInfo t) {
+        return new FolderReleaseAligner.FileTrack(path, t.title, t.artist, t.durationSec, intOrZero(t.track),
+                intOrZero(t.discNo), t.recordingMbid, t.releaseMbid, t.releaseGroupMbid, t.album, false);
+    }
+
+    private static String shortId(String mbid) {
+        return mbid == null ? "" : mbid.substring(0, Math.min(8, mbid.length()));
+    }
+
+    /** Champs propres à une ÉDITION (pas au morceau) : effacés avant de rattacher le fichier à une autre édition, sinon ceux de
+     *  l'ancienne restaient (code-barres, label, identifiant Discogs du single…), {@link TagInfo#applyReleaseLevelFrom} ne
+     *  remplissant que les champs vides. */
+    static final List<String> EDITION_FIELDS = List.of("date", "discTotal", "discId", "country", "barcode", "label", "catalogNo",
+            "media", "amazonId", "releaseOfficialUrl", "releaseDiscogsUrl", "discogsId", "discogsFormat", "originalReleaseMbid",
+            "albumArtistMbid");
+    /** En plus, quand l'édition appartient à un AUTRE groupe de parutions (single → album) : ce qui décrit le groupe. */
+    static final List<String> GROUP_FIELDS = List.of("releaseType", "originalYear", "originalDate", "discogsMasterId",
+            "releaseWikipediaUrl", "isLive", "isSoundtrack", "isGreatestHits");
+
+    /** Rattache {@code t} (même morceau) à l'édition {@code tl}, piste {@code track}, sans garder les champs de l'ancienne. */
+    static void moveToEdition(TagInfo t, MusicBrainzClient.ReleaseTracklist tl, MusicBrainzClient.ReleaseTrack track) {
+        boolean otherGroup = t.releaseGroupMbid == null || tl.releaseGroupMbid() == null
+                || !t.releaseGroupMbid.trim().equalsIgnoreCase(tl.releaseGroupMbid().trim());
+        List<String> clear = new ArrayList<>(EDITION_FIELDS);
+        if (otherGroup) clear.addAll(GROUP_FIELDS);
+        for (String name : clear) {
+            try { TagInfo.class.getField(name).set(t, name.startsWith("is") ? "0" : ""); }
+            catch (ReflectiveOperationException ex) { throw new IllegalStateException("TagInfo." + name, ex); }
+        }
+        applyTrackOfRelease(t, tl, track);
+        if (!tl.albumArtistMbid().isBlank()) t.albumArtistMbid = tl.albumArtistMbid();
+        if (!tl.releaseType().isBlank()) t.releaseType = tl.releaseType();
+        int discs = 0;
+        for (MusicBrainzClient.ReleaseTrack rt : tl.tracks()) discs = Math.max(discs, rt.disc());
+        t.discTotal = discs > 1 ? String.valueOf(discs) : "";
+        if (tl.releaseMeta() != null && tl.releaseMeta().media != null && !tl.releaseMeta().media.isBlank()) t.media = tl.releaseMeta().media;
+    }
+
     /** Réécrit les champs de PARUTION de {@code best} d'après la piste {@code myTrack} de la release {@code tl}
      *  (artiste et titre de la piste identifiée restent ceux de {@code best}). */
     static void applyTrackOfRelease(TagInfo best, MusicBrainzClient.ReleaseTracklist tl, MusicBrainzClient.ReleaseTrack myTrack) {

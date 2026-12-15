@@ -67,6 +67,9 @@ public class TagWriter {
         // Noms d'artistes faux écrits jusqu'ici par tous les chemins (chaîne YouTube, DJ à la place de l'interprète)
         // — corrigés ici, point d'écriture unique (voir ArtistNames).
         ArtistNames.clean(info, fichier);
+        // Identifiants dans leur forme officielle (minuscules pour MusicBrainz/AcoustID, ISRC en majuscules…) — voir IdCase :
+        // des milliers de fichiers en portaient une version « Première Lettre En Majuscule » venue d'un autre logiciel.
+        IdCase.normalize(info);
 
         // Musepack (.mpc) : ni jaudiotagger ("No Reader associated with this extension:mpc",
         // vérifié en direct — CannotReadException, pas même une entrée dans son enum
@@ -135,6 +138,7 @@ public class TagWriter {
             merged.acoustidFingerprint = "";
         }
         merged.taggedDate = java.time.LocalDate.now().toString();
+        IdCase.normalize(merged);   // la fusion avec les tags existants peut ramener un ancien identifiant mal écrit
 
         writeNative(fichier, merged, coverImage, preserved, Config.get().clearExistingTags());
 

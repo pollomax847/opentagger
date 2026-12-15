@@ -52,6 +52,7 @@ public class SettingsDialog extends JDialog {
     private JCheckBox  chkAutoRename;
     private JCheckBox  chkDeleteEmptyDirs;
     private JCheckBox  chkMergeFolderVariants;
+    private JCheckBox  chkAlbumUnique;
     private JCheckBox  chkWindowsMusicLibrary;
     private JCheckBox  chkUseLibraryRoot;
     private JTextField tfLibraryRoot;
@@ -1486,6 +1487,11 @@ public class SettingsDialog extends JDialog {
             + "d'union, l'apostrophe, un « _ » à la place d'une espace ou l'encodage des accents. Simples renommages "
             + "sur le même disque ; un fichier déjà présent sous le même nom n'est jamais écrasé. Journal dans "
             + "~/.opentagger/rangement/."));
+        chkAlbumUnique = new JCheckBox(I18n.t("Deux albums différents du même nom : dossier « Album [année] » pour le second"));
+        chkAlbumUnique.setToolTipText(I18n.t(
+            "Quand le dossier d'album visé contient déjà un AUTRE album MusicBrainz du même nom (même artiste), le "
+            + "fichier qui arrive va dans « Album [année] » (ou [Single], [Live]…) au lieu de s'y mélanger. Une autre "
+            + "édition du même album reste dans le même dossier. Un dossier déjà rangé n'est jamais coupé."));
 
         // ── Exemples en temps réel ──────────────────────────────────────────────
         com.opentagger.model.TagInfo ex1 = new com.opentagger.model.TagInfo();
@@ -1623,8 +1629,9 @@ public class SettingsDialog extends JDialog {
 
         JPanel p = form(
             new String[]{"", "Dossier racine bibliothèque :", "Dossier racine podcasts :", "Masque par défaut :",
-                    "", "", "", "", "Dossier fichiers non tagués :", "", "Dossier version / mix / coupé :", "", "", ""},
+                    "", "", "", "", "", "Dossier fichiers non tagués :", "", "Dossier version / mix / coupé :", "", "", ""},
             new JComponent[]{chkUseLibraryRoot, rootPanel, podcastRootPanel, cmbDefaultMask, chkAutoRename, chkDeleteEmptyDirs, chkMergeFolderVariants,
+                    chkAlbumUnique,
                     chkMoveSkipped, skippedFolderPanel, chkMoveDurationMismatch, durationMismatchFolderPanel,
                     chkTrashShortDuration, chkAutoTrashDuplicates, chkVideoAutoRecover},
             "Renommage automatique des fichiers");
@@ -2428,6 +2435,7 @@ public class SettingsDialog extends JDialog {
         chkAutoRename     .setSelected(cfg.bool("rename.auto_enabled",       false));
         chkDeleteEmptyDirs.setSelected(cfg.bool("rename.delete_empty_dirs",  true));
         chkMergeFolderVariants.setSelected(cfg.mergeFolderVariants());
+        chkAlbumUnique.setSelected(cfg.albumUniqueFolders());
         chkWindowsMusicLibrary.setSelected(cfg.includeWindowsMusicLibrary());
         cmbDefaultMask    .setEnabled(chkAutoRename.isSelected());
         chkMoveSkipped    .setSelected(cfg.bool("skipped.move_enabled",      false));
@@ -2671,6 +2679,7 @@ public class SettingsDialog extends JDialog {
         p.setProperty("rename.auto_enabled",           String.valueOf(chkAutoRename.isSelected()));
         p.setProperty("rename.delete_empty_dirs",      String.valueOf(chkDeleteEmptyDirs.isSelected()));
         p.setProperty("rename.merge_folder_variants",  String.valueOf(chkMergeFolderVariants.isSelected()));
+        p.setProperty("rename.album_unique",           String.valueOf(chkAlbumUnique.isSelected()));
         p.setProperty("startup.windows_music_library", String.valueOf(chkWindowsMusicLibrary.isSelected()));
         p.setProperty("skipped.move_enabled",          String.valueOf(chkMoveSkipped.isSelected()));
         p.setProperty("skipped.move_folder",           tfSkippedFolder.getText().trim());

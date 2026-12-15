@@ -186,6 +186,8 @@ public class Config {
     public boolean deleteEmptyDirsAfterRename()    { return bool("rename.delete_empty_dirs",    true); }
     /** Avant le parcours d'un dossier scanné : fusionner ses sous-dossiers presque identiques (voir LibraryTidy). */
     public boolean mergeFolderVariants()           { return bool("rename.merge_folder_variants", true); }
+    /** Un album homonyme d'un autre déjà rangé (autre groupe de parutions) va dans « Album [année] » (voir FileRenamer). */
+    public boolean albumUniqueFolders()            { return bool("rename.album_unique", true); }
     public String libraryRoot()                    { return str ("rename.library_root",            ""); }
     // Case à cocher UI qui grise/dégrise tfLibraryRoot dans SettingsDialog (voir bindGate()) —
     // défaut true pour ne rien changer au comportement des utilisateurs ayant déjà configuré ce
@@ -567,6 +569,8 @@ public class Config {
     // MusicBrainz, pour lesquels CAA/FanArt ne peuvent structurellement rien renvoyer.
     public boolean shazamCoverEnabled()     { return bool("shazam.download_cover",           true); }
     public static final String DEFAULT_COVER_PROVIDER_ORDER = "caa_release,caa_release_group,shazam,local,fanart,deezer";
+    /** Côté le plus court qu'une pochette doit avoir (px) pour être prise sans chercher mieux ; 0 = pas de contrôle. */
+    public int coverMinSize()               { return Math.max(0, num("cover.min_size", 500)); }
     public String[] coverProviderOrder() {
         String v = str("cover.provider_order", DEFAULT_COVER_PROVIDER_ORDER);
         java.util.List<String> order = new java.util.ArrayList<>(java.util.Arrays.asList(

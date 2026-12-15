@@ -102,7 +102,6 @@ public final class AlbumMatcher {
 
     // ── Appariement d'un dossier avec UNE release ─────────────────────────────────────────────────
 
-    private record Pair(int slot, int track, double score) {}
 
     /** Associe chaque place à une piste de {@code rel} ; {@code null} si une place reste sans piste. */
     static Map<Integer, MusicBrainzClient.ReleaseTrack> pairWithRelease(List<List<Item>> slots, MusicBrainzClient.ReleaseTracklist rel) {
@@ -117,22 +116,23 @@ public final class AlbumMatcher {
         List<MusicBrainzClient.ReleaseTrack> tracks = rel.tracks();
         if (tracks == null || tracks.isEmpty()) return new HashMap<>();
 
-        List<Pair> eligible = new ArrayList<>();
+        double[][] score = new double[slots.size()][tracks.size()];
         for (int s = 0; s < slots.size(); s++) {
             Item it = slots.get(s).get(0);
-            for (int t = 0; t < tracks.size(); t++) {
-                double sc = pairScore(it, tracks.get(t));
-                if (sc > 0) eligible.add(new Pair(s, t, sc));
-            }
+            for (int t = 0; t < tracks.size(); t++) score[s][t] = Math.max(0, pairScore(it, tracks.get(t)));
         }
-        eligible.sort(Comparator.comparingDouble(Pair::score).reversed());
 
+        // Appariement OPTIMAL (somme des scores la plus haute), comme beets (lapjv) — et non plus « le couple le plus sûr
+        // d'abord » : celui-ci pouvait donner à un fichier la piste qui était la SEULE possible pour un autre (« Part 1 » /
+        // « Part 2 », intermèdes, reprises), laissant ce dernier sans piste alors que les deux pouvaient être placés.
         Map<Integer, MusicBrainzClient.ReleaseTrack> out = new HashMap<>();
         boolean[] trackUsed = new boolean[tracks.size()];
-        for (Pair p : eligible) {
-            if (out.containsKey(p.slot()) || trackUsed[p.track()]) continue;
-            out.put(p.slot(), tracks.get(p.track()));
-            trackUsed[p.track()] = true;
+        int[] best = maxWeightAssignment(score);
+        for (int s = 0; s < best.length; s++) {
+            int t = best[s];
+            if (t < 0 || score[s][t] <= 0) continue;
+            out.put(s, tracks.get(t));
+            trackUsed[t] = true;
         }
 
         // Dernier recours : durée seule, si UNE seule piste libre convient et que l'artiste n'est pas contradictoire.
@@ -147,6 +147,64 @@ public final class AlbumMatcher {
                 if (len > 0 && Math.abs(len - it.durationSec()) <= LAST_RESORT_DURATION_SEC && artistCompatible(it, tracks.get(t))) { found = t; count++; }
             }
             if (count == 1) { out.put(s, tracks.get(found)); trackUsed[found] = true; }
+        }
+        return out;
+    }
+
+    /**
+     * Affectation de poids maximal (méthode hongroise, potentiels) : {@code w[i][j] ≥ 0}, 0 = couple impossible. Rend, pour
+     * chaque ligne, la colonne choisie ou -1. Les couples de poids nul sont ensuite écartés par l'appelant. En cas d'égalité
+     * de somme, le couple de poids le plus fort à la ligne la plus haute est préféré (petit bonus d'ordre), pour rester
+     * stable d'un passage à l'autre.
+     */
+    static int[] maxWeightAssignment(double[][] w) {
+        int rows = w.length, cols = rows == 0 ? 0 : w[0].length;
+        int[] out = new int[rows];
+        java.util.Arrays.fill(out, -1);
+        if (rows == 0 || cols == 0) return out;
+        boolean transpose = rows > cols;
+        int n = transpose ? cols : rows, m = transpose ? rows : cols;
+        double max = 0;
+        for (double[] r : w) for (double v : r) max = Math.max(max, v);
+        // Coût à minimiser (n ≤ m) : -(poids + bonus d'ordre minuscule).
+        double[][] a = new double[n + 1][m + 1];
+        for (int i = 1; i <= n; i++)
+            for (int j = 1; j <= m; j++) {
+                int r = transpose ? j - 1 : i - 1, c = transpose ? i - 1 : j - 1;
+                double v = w[r][c];
+                a[i][j] = v > 0 ? -(v + 1e-9 * (max + 1) / (1 + r + c)) : 0;
+            }
+        final double INF = Double.MAX_VALUE / 4;
+        double[] u = new double[n + 1], v = new double[m + 1];
+        int[] p = new int[m + 1], way = new int[m + 1];
+        for (int i = 1; i <= n; i++) {
+            p[0] = i;
+            int j0 = 0;
+            double[] minv = new double[m + 1];
+            java.util.Arrays.fill(minv, INF);
+            boolean[] used = new boolean[m + 1];
+            do {
+                used[j0] = true;
+                int i0 = p[j0], j1 = 0;
+                double delta = INF;
+                for (int j = 1; j <= m; j++) {
+                    if (used[j]) continue;
+                    double cur = a[i0][j] - u[i0] - v[j];
+                    if (cur < minv[j]) { minv[j] = cur; way[j] = j0; }
+                    if (minv[j] < delta) { delta = minv[j]; j1 = j; }
+                }
+                for (int j = 0; j <= m; j++) {
+                    if (used[j]) { u[p[j]] += delta; v[j] -= delta; }
+                    else minv[j] -= delta;
+                }
+                j0 = j1;
+            } while (p[j0] != 0);
+            do { int j1 = way[j0]; p[j0] = p[j1]; j0 = j1; } while (j0 != 0);
+        }
+        for (int j = 1; j <= m; j++) {
+            if (p[j] == 0) continue;
+            int r = transpose ? j - 1 : p[j] - 1, c = transpose ? p[j] - 1 : j - 1;
+            if (w[r][c] > 0) out[r] = c;
         }
         return out;
     }

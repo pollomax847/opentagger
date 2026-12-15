@@ -29,7 +29,28 @@ public final class LibraryChecks {
         YEAR(FieldKey.YEAR), GENRE(FieldKey.GENRE), TRACK(FieldKey.TRACK), COMPILATION(FieldKey.IS_COMPILATION),
         RG_TRACK_GAIN(null), RG_TRACK_PEAK(null), RG_ALBUM_GAIN(null), RG_ALBUM_PEAK(null),
         /** En mémoire seulement : ce que la correction des pochettes a trouvé (TagInfo.coverInfo). */
-        COVER_INFO(null);
+        COVER_INFO(null),
+        // Identifiants (voir com.opentagger.IdCase) : réécrits dans leur forme officielle.
+        RECORDING_MBID(FieldKey.MUSICBRAINZ_TRACK_ID), RELEASE_MBID(FieldKey.MUSICBRAINZ_RELEASEID),
+        RELEASE_GROUP_MBID(FieldKey.MUSICBRAINZ_RELEASE_GROUP_ID), ARTIST_MBID(FieldKey.MUSICBRAINZ_ARTISTID),
+        ALBUM_ARTIST_MBID(FieldKey.MUSICBRAINZ_RELEASEARTISTID), RELEASE_TRACK_MBID(FieldKey.MUSICBRAINZ_RELEASE_TRACK_ID),
+        WORK_MBID(FieldKey.MUSICBRAINZ_WORK_ID), ORIGINAL_RELEASE_MBID(FieldKey.MUSICBRAINZ_ORIGINAL_RELEASE_ID),
+        ACOUSTID_ID(FieldKey.ACOUSTID_ID), ACOUSTID_FINGERPRINT(FieldKey.ACOUSTID_FINGERPRINT), ISRC(FieldKey.ISRC),
+        LANGUAGE(FieldKey.LANGUAGE), COUNTRY(FieldKey.COUNTRY),
+        /** Même donnée que COUNTRY, sous le nom de Picard (écrite aussi, voir TagFieldRegistry). */
+        RELEASE_COUNTRY(FieldKey.MUSICBRAINZ_RELEASE_COUNTRY);
+
+        /** Champ de TagInfo correspondant aux identifiants ci-dessus (null pour les autres). */
+        public String tagInfoField() {
+            return switch (this) {
+                case RECORDING_MBID -> "recordingMbid"; case RELEASE_MBID -> "releaseMbid"; case RELEASE_GROUP_MBID -> "releaseGroupMbid";
+                case ARTIST_MBID -> "artistMbid"; case ALBUM_ARTIST_MBID -> "albumArtistMbid"; case RELEASE_TRACK_MBID -> "releaseTrackMbid";
+                case WORK_MBID -> "workMbid"; case ORIGINAL_RELEASE_MBID -> "originalReleaseMbid"; case ACOUSTID_ID -> "acoustidId";
+                case ACOUSTID_FINGERPRINT -> "acoustidFingerprint"; case ISRC -> "isrc"; case LANGUAGE -> "language";
+                case COUNTRY, RELEASE_COUNTRY -> "country";
+                default -> null;
+            };
+        }
 
         public final FieldKey key;
         Field(FieldKey key) { this.key = key; }
@@ -50,6 +71,7 @@ public final class LibraryChecks {
                 case COMPILATION -> nz(t.isCompilation); case RG_TRACK_GAIN -> nz(t.replayGainTrackGain);
                 case RG_TRACK_PEAK -> nz(t.replayGainTrackPeak); case RG_ALBUM_GAIN -> nz(t.replayGainAlbumGain);
                 case RG_ALBUM_PEAK -> nz(t.replayGainAlbumPeak); case COVER_INFO -> nz(t.coverInfo);
+                default -> nz(idValue(t, tagInfoField()));
             };
         }
 
@@ -61,7 +83,13 @@ public final class LibraryChecks {
                 case RG_TRACK_GAIN -> t.replayGainTrackGain = v; case RG_TRACK_PEAK -> t.replayGainTrackPeak = v;
                 case RG_ALBUM_GAIN -> t.replayGainAlbumGain = v; case RG_ALBUM_PEAK -> t.replayGainAlbumPeak = v;
                 case COVER_INFO -> t.coverInfo = v;
+                default -> com.opentagger.IdCase.set(t, tagInfoField(), v);
             }
+        }
+
+        private static String idValue(TagInfo t, String field) {
+            try { Object v = TagInfo.class.getField(field).get(t); return v == null ? "" : v.toString(); }
+            catch (ReflectiveOperationException e) { throw new IllegalStateException("TagInfo." + field, e); }
         }
     }
 
@@ -73,7 +101,13 @@ public final class LibraryChecks {
         ALBUM_ARTIST_ODD,
         /** Années différentes d'une piste à l'autre dans un même album. */
         YEAR_SPLIT,
-        CASE, SWAPPED, NO_TRACK,
+        /** Pistes d'un même album (même dossier, même nom) rattachées à des éditions MusicBrainz différentes (single, édition
+         *  d'un autre pays…) : Plex et Navidrome en font plusieurs albums. Ajouté le 2026-12-15 (comparaison avec beets). */
+        MIXED_EDITIONS,
+        CASE,
+        /** Identifiants mal écrits (« Ae605918-…-Bd61833be205 », ISRC « Ussm… », langue « Eng ») : voir com.opentagger.IdCase. */
+        ID_CASE,
+        SWAPPED, NO_TRACK,
         /** Numéros de piste manquants dans un album (« 1, 2, 4 » sur 12) : constat seulement, comme l'intégrité d'album de Bliss. */
         MISSING_TRACKS,
         NO_COVER, MULTI_COVER, COVER_MISMATCH, NO_REPLAYGAIN, NO_ALBUM_GAIN, MISSING_FILE
@@ -96,6 +130,9 @@ public final class LibraryChecks {
         private final Map<Check, List<Fix<T>>> fixes = new EnumMap<>(Check.class);
 
         private final List<List<T>> albumsWithoutGain = new ArrayList<>();
+        private final List<List<Track<T>>> mixedEditions = new ArrayList<>();
+        /** Albums (dossier + nom d'album) dont les pistes pointent vers plusieurs éditions MusicBrainz. */
+        public List<List<Track<T>>> mixedEditions() { return mixedEditions; }
         private final List<T> coversNotRead = new ArrayList<>();
 
         public List<T> found(Check c) { return found.getOrDefault(c, List.of()); }
@@ -156,6 +193,18 @@ public final class LibraryChecks {
 
                 if (swapped(t, tr.path())) swap(r, tr);
             }
+            Map<String, String> ids = com.opentagger.IdCase.fixes(t);
+            if (!ids.isEmpty()) {
+                r.add(Check.ID_CASE, tr.ref());
+                if (tr.imagesWritable()) {
+                    Map<Field, String> cs = new EnumMap<>(Field.class);
+                    for (Field f : Field.values()) {
+                        String name = f.tagInfoField();
+                        if (name != null && ids.containsKey(name)) cs.put(f, ids.get(name));
+                    }
+                    r.fix(Check.ID_CASE, tr, cs);
+                }
+            }
             if (!emptyAlbum(nz(t.album)) && tr.path().getParent() != null) {
                 byFolder.computeIfAbsent(tr.path().getParent(), k -> new HashMap<>())
                         .computeIfAbsent(key(nz(t.album)), k -> new ArrayList<>()).add(tr);
@@ -163,6 +212,7 @@ public final class LibraryChecks {
         }
 
         for (Map<String, List<Track<T>>> albums : byFolder.values()) {
+            for (List<Track<T>> album : albums.values()) checkEditions(r, album);
             if (albums.size() > MAX_ALBUMS_PER_FOLDER) continue;
             for (List<Track<T>> album : albums.values()) {
                 if (album.size() >= 2) checkAlbum(r, album, vaName, album.get(0).path().getParent());
@@ -170,6 +220,22 @@ public final class LibraryChecks {
         }
         checkOddAlbumArtists(r, tracks);
         return r;
+    }
+
+    /** Album dont les pistes pointent vers au moins deux éditions (identifiants de parution, casse ignorée). Même pour un
+     *  dossier fourre-tout : la correction ne déplace un fichier que si SON morceau figure sur l'édition retenue. */
+    private static <T> void checkEditions(Report<T> r, List<Track<T>> album) {
+        List<Track<T>> withRelease = new ArrayList<>();
+        Set<String> releases = new HashSet<>();
+        for (Track<T> tr : album) {
+            String rel = nz(tr.tags().releaseMbid).trim().toLowerCase(Locale.ROOT);
+            if (rel.isEmpty()) continue;
+            withRelease.add(tr);
+            releases.add(rel);
+        }
+        if (withRelease.size() < 2 || releases.size() < 2) return;
+        for (Track<T> tr : withRelease) r.add(Check.MIXED_EDITIONS, tr.ref());
+        r.mixedEditions.add(withRelease);
     }
 
     /** Pistes d'un même album (nom d'album + artiste de l'album, tous dossiers confondus, même les dossiers fourre-tout) dont
