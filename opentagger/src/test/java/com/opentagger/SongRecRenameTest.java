@@ -312,6 +312,132 @@ public class SongRecRenameTest {
         assertTrue(Files.exists(dir.resolve("_doublons_songrec")) || Files.exists(root.resolve(".doublons")));
     }
 
+    // ── Shazam vérifié par les tags et AcoustID (cas réels du 2026-12-12) ───────────────────────────────────────
+
+    private SongRecRename tool(Map<String, Info> shazam, Map<String, Info> acoustid) {
+        SongRecRename.Recognizer s = f -> shazam.get(f.getName());
+        SongRecRename.Recognizer a = f -> acoustid.get(f.getName());
+        return new SongRecRename(new PrintStream(log, true, StandardCharsets.UTF_8), s, a);
+    }
+
+    private Path tagged(String name, String artist, String title) throws Exception {
+        Path f = synth(name, "-c:a", "libmp3lame");
+        AudioFile af = AudioFileIO.read(f.toFile());
+        Tag tag = af.getTagOrCreateAndSetDefault();
+        tag.setField(FieldKey.ARTIST, artist);
+        tag.setField(FieldKey.TITLE, title);
+        af.commit();
+        return f;
+    }
+
+    private static Info mb(String artist, String title, String recording) {
+        Info i = new Info(artist, title);
+        i.recordingMbid = recording;
+        i.artistMbid = "a-" + recording;
+        i.acoustidId = "acoustid-" + recording;
+        return i;
+    }
+
+    @Test
+    public void shazamContreLesTagsSansAcoustIdNeTouchePas() throws Exception {
+        Path f = tagged("v/2Pac - 16 On Death Row.mp3", "2Pac", "16 On Death Row");
+        Info shazam = info("Helen Shapiro", "Little Miss Lonely");
+        SongRecRename.Avis avis = tool(Map.of(f.getFileName().toString(), shazam), Map.of()).verifier(f, shazam);
+        assertNull(avis.info());
+        assertTrue(avis.refus(), avis.refus().contains("AcoustID ne reconnaît pas"));
+    }
+
+    @Test
+    public void acoustIdConfirmeLesTags() throws Exception {
+        Path f = tagged("v/x.mp3", "2 Unlimited", "No Limit (Extended)");
+        Info shazam = info("Magic Affair", "World of Freedom");
+        SongRecRename.Avis avis = tool(Map.of(), Map.of("x.mp3", mb("2 Unlimited", "No Limit", "r1"))).verifier(f, shazam);
+        assertNull(avis.info());
+        assertTrue(avis.refus(), avis.refus().contains("AcoustID confirme les tags"));
+    }
+
+    @Test
+    public void acoustIdConfirmeShazamIdentiteMusicBrainz() throws Exception {
+        Path f = tagged("v/y.mp3", "&ME & Black Coffee", "The Rapture Pt. III");
+        Info shazam = info("AC/DC", "Baby, Please Don't Go");
+        shazam.genre = "Rock";
+        Info hit = mb("AC/DC", "Baby, Please Don’t Go", "r2");
+        hit.album = "High Voltage";
+        hit.year = "1975";
+        hit.releaseMbid = "rel-2";
+        SongRecRename.Avis avis = tool(Map.of(), Map.of("y.mp3", hit)).verifier(f, shazam);
+        assertNotNull(avis.refus(), avis.info());
+        assertEquals("SongRec + AcoustID", avis.source());
+        assertEquals("Baby, Please Don’t Go", avis.info().title);   // graphie MusicBrainz
+        assertEquals("High Voltage", avis.info().album);
+        assertEquals("Rock", avis.info().genre);
+        assertEquals("rel-2", avis.info().releaseMbid);
+        assertTrue(tool(Map.of(), Map.of()).writeTags(f, avis.info(), false));
+        Tag tag = AudioFileIO.read(f.toFile()).getTag();
+        assertEquals("r2", tag.getFirst(FieldKey.MUSICBRAINZ_TRACK_ID));
+        assertEquals("a-r2", tag.getFirst(FieldKey.MUSICBRAINZ_ARTISTID));
+        assertEquals("rel-2", tag.getFirst(FieldKey.MUSICBRAINZ_RELEASEID));
+        assertEquals("acoustid-r2", tag.getFirst(FieldKey.ACOUSTID_ID));
+    }
+
+    @Test
+    public void acoustIdAutreDureeNeConfirmePas() throws Exception {
+        Path f = tagged("v/z.mp3", "Digi", "Digi Funk (mix Complet)");
+        Info shazam = info("Fly & Samily Stone", "Thank You (Vs. To The Bone Edit)");
+        Info hit = mb("Fly & Samily Stone", "Thank You", "r3");
+        hit.mbDurationSec = 400;   // le fichier fait 3 s
+        SongRecRename.Avis avis = tool(Map.of(), Map.of("z.mp3", hit)).verifier(f, shazam);
+        assertNull(avis.info());
+    }
+
+    @Test
+    public void shazamEtAcoustIdEnDesaccordSansTags() throws Exception {
+        Path f = synth("v/sans tags.mp3", "-c:a", "libmp3lame");
+        SongRecRename.Avis avis = tool(Map.of(), Map.of("sans tags.mp3", mb("Clark", "Nostalgic Oblong", "r4")))
+                .verifier(f, info("Logjiask", "Starlight Voltage"));
+        assertNull(avis.info());
+    }
+
+    @Test
+    public void mixSansConfirmation() throws Exception {
+        Path f = synth("v/mix.mp3", "-c:a", "libmp3lame");
+        SongRecRename t = tool(Map.of(), Map.of());
+        t.maxShazamOnlySeconds = 2;   // le fichier fait 3 s
+        SongRecRename.Avis avis = t.verifier(f, info("Adele", "Hello"));
+        assertNull(avis.info());
+        assertTrue(avis.refus(), avis.refus().contains("mix"));
+    }
+
+    @Test
+    public void shazamDAccordAvecLesTagsAccepte() throws Exception {
+        Path f = tagged("v/ok.mp3", "2Pac", "Can't C Me");
+        SongRecRename.Avis avis = tool(Map.of(), Map.of()).verifier(f, info("2Pac feat. George Clinton", "Can't C Me"));
+        assertEquals("SongRec", avis.source());
+        assertEquals("2Pac feat. George Clinton", avis.info().artist);
+    }
+
+    @Test
+    public void passeLaisseLeDouteuxTelQuel() throws Exception {
+        Path f = tagged("p/2Pac - 16 On Death Row.mp3", "2Pac", "16 On Death Row");
+        SongRecRename.Options o = SongRecRename.Options.parse(new String[]{"-i", f.toString()});
+        assertEquals(0, tool(Map.of(f.getFileName().toString(), info("Helen Shapiro", "Little Miss Lonely")), Map.of()).run(o));
+        String out = log.toString(StandardCharsets.UTF_8);
+        assertTrue(out, out.contains("laissé tel quel"));
+        assertTrue(out, out.contains("1 douteux"));
+        assertTrue(Files.exists(f));
+        assertEquals("16 On Death Row", AudioFileIO.read(f.toFile()).getTag().getFirst(FieldKey.TITLE));
+    }
+
+    @Test
+    public void garderLesNomsTagsSeulement() throws Exception {
+        Path f = tagged("k/2Pac - Album - 01 - Thug Style.mp3", "2Pac", "Thug Style");
+        SongRecRename.Options o = SongRecRename.Options.parse(new String[]{"-ik", f.toString()});
+        assertTrue(o.keepNames && o.tag);
+        assertEquals(0, tool(Map.of(f.getFileName().toString(), info("2Pac feat. Nate Dogg", "Thug Style")), Map.of()).run(o));
+        assertTrue("nom gardé", Files.exists(f));
+        assertEquals("2Pac feat. Nate Dogg", AudioFileIO.read(f.toFile()).getTag().getFirst(FieldKey.ARTIST));
+    }
+
     @Test
     public void optionsCommePython() {
         SongRecRename.Options o = SongRecRename.Options.parse(new String[]{"-r", "-i", "-m", "/r", "-d", "--keep-playlists", "/p", "/x"});

@@ -47,7 +47,7 @@ import java.util.stream.Stream;
  * en cours continue où elle en était).
  *
  * <pre>
- * songrec-rename [-r] [-i] [-m RACINE] [-d [--delete]] [--keep-playlists DOSSIER] [-s] [-n] [--retry-failed] [chemin]
+ * songrec-rename [-r] [-i] [-k] [-m RACINE] [-d [--delete]] [--keep-playlists DOSSIER] [-s] [-n] [--retry-failed] [chemin]
  * songrec-rename --merge-artists -m RACINE [-d [--delete]] [--keep-playlists DOSSIER] [-n]
  * </pre>
  * <ul>
@@ -55,6 +55,7 @@ import java.util.stream.Stream;
  *   <li>-i : écrire titre, artiste, album, année, genre. Si le morceau reconnu n'est pas celui des anciens tags, ceux-ci
  *       sont d'abord effacés (artiste de l'album, paroles, numéros, identifiants…) ; seuls restent ceux du son (BPM,
  *       ReplayGain, empreinte, note, commentaire, pochette) ;</li>
+ *   <li>-k : garder les noms de fichier (avec -i : seulement les tags ; Lidarr renomme ensuite selon son propre format) ;</li>
  *   <li>-m RACINE : ranger en {@code Artiste/Album (Année)/Artiste - Album - NN - Titre.ext} sous RACINE ; un artiste
  *       déjà présent sous une autre graphie ou en collaboration va dans son dossier existant ;</li>
  *   <li>-d : écarter les vrais doublons (même artiste, même titre ET même son, empreinte Chromaprint), en gardant la
@@ -65,7 +66,10 @@ import java.util.stream.Stream;
  *   <li>--retry-failed, -s (déjà rangés ignorés), -n (simulation).</li>
  * </ul>
  * Reconnaissance : SongRec (Shazam) par {@link SongRecClient}, sinon AcoustID ({@link AcoustIdClient}, avec la clé des
- * Préférences), sinon les tags existants. Chaque écriture et chaque déplacement passent par le journal d'annulation
+ * Préférences), sinon les tags existants. Un avis de Shazam qui contredit les tags n'est appliqué que si AcoustID entend
+ * le même morceau (voir {@link #verifier}) ; sinon le fichier est laissé tel quel (« douteux »). Confirmée par AcoustID,
+ * l'identité écrite est celle de MusicBrainz, identifiants compris, comme Picard (lue par Lidarr et beets).
+ * Chaque écriture et chaque déplacement passent par le journal d'annulation
  * d'OpenTagger ({@link SaveJournal}) : Édition → Annuler un enregistrement.
  *
  * <p>Avec -r et (-m ou -d), chaque fichier traité est noté dans {@code ~/.opentagger/songrec-rename/} (l'ancien
@@ -111,6 +115,10 @@ public final class SongRecRename {
     /** Identité d'un fichier (le dict « info » de l'outil Python). */
     static final class Info {
         String title = "", artist = "", album = "", year = "", genre = "", track = "";
+        /** Identifiants MusicBrainz / AcoustID (vides avec Shazam seul) et durée MusicBrainz de l'enregistrement. */
+        String recordingMbid = "", artistMbid = "", releaseMbid = "", releaseGroupMbid = "", albumArtistMbid = "",
+                releaseTrackMbid = "", acoustidId = "";
+        int mbDurationSec;
 
         Info() {}
 
@@ -121,6 +129,14 @@ public final class SongRecRename {
             i.album = nz(t.album);
             i.year = nz(t.year).length() >= 4 ? t.year.substring(0, 4) : nz(t.year);
             i.genre = nz(t.genre);
+            i.recordingMbid = nz(t.recordingMbid);
+            i.artistMbid = nz(t.artistMbid);
+            i.releaseMbid = nz(t.releaseMbid);
+            i.releaseGroupMbid = nz(t.releaseGroupMbid);
+            i.albumArtistMbid = nz(t.albumArtistMbid);
+            i.releaseTrackMbid = nz(t.releaseTrackMbid);
+            i.acoustidId = nz(t.acoustidId);
+            i.mbDurationSec = t.mbDurationSec;
             return i;
         }
     }
@@ -352,6 +368,81 @@ public final class SongRecRename {
         return "";
     }
 
+    /** Identité actuelle du fichier : ses tags, sinon son nom « Artiste - … - Titre » (nommage de Lidarr) ; {@code null}
+     *  si ni l'un ni l'autre ne nomme clairement un morceau. */
+    static Info currentIdentity(Path p) {
+        Info tags = readExistingTags(p);
+        if (tags != null) return tags;
+        String[] parts = stem(p).split(" - ");
+        if (parts.length < 2) return null;
+        Info i = new Info(parts[0].strip(), parts[parts.length - 1].replaceFirst("^\\d{1,3}\\s+", "").strip());
+        return usableArtist(i.artist) && usableTitle(i.title) ? i : null;
+    }
+
+    /** Ce que la vérification décide : l'identité à appliquer et sa source, ou le refus (fichier laissé tel quel). */
+    record Avis(Info info, String source, String refus) {
+        static Avis ok(Info info, String source) { return new Avis(info, source, null); }
+        static Avis non(String refus) { return new Avis(null, null, refus); }
+    }
+
+    private static String nomme(Info i) { return "« " + i.artist + " — " + i.title + " »"; }
+
+    /**
+     * Shazam n'écoute qu'un extrait. Il entend parfois un sample, l'intro d'un autre morceau ou une piste d'un mix (cas
+     * réels du 2026-12-12 : « 2Pac - 16 On Death Row » pris pour Helen Shapiro, un mix de 67 min pris pour un edit de
+     * 6 min). Avant de toucher au fichier, son avis est confronté à l'identité actuelle (tags, sinon nom) et à AcoustID,
+     * la base d'empreintes de Picard, beets et Lidarr, durée MusicBrainz de l'enregistrement comprise :
+     * <ul>
+     *   <li>Shazam contre les tags : accepté seulement si AcoustID entend le même morceau que lui ;</li>
+     *   <li>Shazam et AcoustID en désaccord : rien n'est touché ;</li>
+     *   <li>plus de {@link #maxShazamOnlySeconds} sans confirmation d'AcoustID : un mix, rien n'est touché.</li>
+     * </ul>
+     * Quand AcoustID confirme, l'identité écrite est celle de MusicBrainz, avec ses identifiants : la graphie et les tags
+     * de Picard, que Lidarr et beets lisent.
+     */
+    Avis verifier(Path p, Info shazam) {
+        Info actuel = currentIdentity(p);
+        Quality q = audioQuality(p);
+        int fileSec = q == null ? 0 : (int) Math.round(q.length());
+        Info acoustid = safely(fallback, p);
+        // un fichier bien plus court ou bien plus long que l'enregistrement MusicBrainz n'est pas cet enregistrement
+        if (acoustid != null && com.opentagger.model.FileEntry.isDurationMismatch(fileSec, acoustid.mbDurationSec)) acoustid = null;
+        boolean confirme = acoustid != null && memeMorceau(acoustid, shazam);
+        if (!confirme) {
+            if (actuel != null && autreMorceau(actuel, shazam)) {
+                String dit = "Shazam entend " + nomme(shazam) + ", les tags disent " + nomme(actuel);
+                if (acoustid != null && memeMorceau(acoustid, actuel)) return Avis.non(dit + ", AcoustID confirme les tags");
+                return Avis.non(dit + (acoustid == null ? ", AcoustID ne reconnaît pas ce son"
+                        : ", AcoustID entend " + nomme(acoustid)) + " : à vérifier");
+            }
+            if (acoustid != null && autreMorceau(acoustid, shazam))
+                return Avis.non("Shazam entend " + nomme(shazam) + ", AcoustID entend " + nomme(acoustid) + " : à vérifier");
+            if (fileSec > maxShazamOnlySeconds)
+                return Avis.non(fileSec / 60 + " min, sans confirmation d'AcoustID : un mix plutôt qu'un morceau");
+            return Avis.ok(shazam, "SongRec");
+        }
+        return Avis.ok(musicBrainz(acoustid, shazam), "SongRec + AcoustID");
+    }
+
+    /** L'identité MusicBrainz (graphie, album, identifiants) ; Shazam ne complète que ce qu'elle n'a pas. */
+    static Info musicBrainz(Info mb, Info shazam) {
+        Info i = new Info(mb.artist, mb.title);
+        boolean albumMb = !mb.album.isEmpty();
+        i.album = albumMb ? mb.album : shazam.album;
+        i.year = albumMb && !mb.year.isEmpty() ? mb.year : (shazam.year.isEmpty() ? mb.year : shazam.year);
+        i.genre = mb.genre.isEmpty() ? shazam.genre : mb.genre;
+        i.track = albumMb ? mb.track : "";
+        i.recordingMbid = mb.recordingMbid;
+        i.artistMbid = mb.artistMbid;
+        i.releaseMbid = albumMb ? mb.releaseMbid : "";
+        i.releaseGroupMbid = albumMb ? mb.releaseGroupMbid : "";
+        i.albumArtistMbid = albumMb ? mb.albumArtistMbid : "";
+        i.releaseTrackMbid = albumMb ? mb.releaseTrackMbid : "";
+        i.acoustidId = mb.acoustidId;
+        i.mbDurationSec = mb.mbDurationSec;
+        return i;
+    }
+
     // ── Lecture des tags existants ────────────────────────────────────────────────────────────────────────────────
 
     static AudioFile readAudio(Path p) throws Exception {
@@ -396,7 +487,7 @@ public final class SongRecRename {
 
     static final class Options {
         String path = ".";
-        boolean recursive, tag, dedupe, delete, mergeArtists, retryFailed, skipOrganized, dryRun;
+        boolean recursive, tag, dedupe, delete, mergeArtists, retryFailed, skipOrganized, dryRun, keepNames;
         String move, keepPlaylists;
 
         static Options parse(String[] args) {
@@ -413,11 +504,12 @@ public final class SongRecRename {
                     case "--retry-failed" -> o.retryFailed = true;
                     case "-s", "--skip-organized" -> o.skipOrganized = true;
                     case "-n", "--dry-run" -> o.dryRun = true;
+                    case "-k", "--keep-names" -> o.keepNames = true;
                     case "-m", "--move" -> o.move = value(args, ++i, a);
                     case "--keep-playlists" -> o.keepPlaylists = value(args, ++i, a);
                     case "-h", "--help" -> throw new IllegalArgumentException(USAGE);
                     default -> {
-                        if (a.startsWith("-") && a.length() > 2 && !a.startsWith("--") && a.chars().skip(1).allMatch(c -> "ridsn".indexOf(c) >= 0)) {
+                        if (a.startsWith("-") && a.length() > 2 && !a.startsWith("--") && a.chars().skip(1).allMatch(c -> "ridsnk".indexOf(c) >= 0)) {
                             for (char c : a.substring(1).toCharArray()) {
                                 switch (c) {
                                     case 'r' -> o.recursive = true;
@@ -425,6 +517,7 @@ public final class SongRecRename {
                                     case 'd' -> o.dedupe = true;
                                     case 's' -> o.skipOrganized = true;
                                     case 'n' -> o.dryRun = true;
+                                    case 'k' -> o.keepNames = true;
                                     default -> { }
                                 }
                             }
@@ -450,10 +543,11 @@ public final class SongRecRename {
 
     static final String USAGE = """
             Usage :
-              songrec-rename [-r] [-i] [-m RACINE] [-d [--delete]] [--keep-playlists DOSSIER] [-s] [-n] [--retry-failed] [chemin]
+              songrec-rename [-r] [-i] [-k] [-m RACINE] [-d [--delete]] [--keep-playlists DOSSIER] [-s] [-n] [--retry-failed] [chemin]
               songrec-rename --merge-artists -m RACINE [-d [--delete]] [--keep-playlists DOSSIER] [-n]
             Reconnaît chaque morceau par Shazam (SongRec), le renomme « Artiste - Titre » ou le range sous RACINE
             (Artiste/Album (Année)/Artiste - Album - NN - Titre.ext), écrit ses tags (-i) et écarte les vrais doublons (-d).
+            -k garde les noms de fichier (avec -i : seulement les tags, Lidarr renomme ensuite à sa façon).
             -n simule sans rien changer. Annulable dans OpenTagger : Édition → Annuler un enregistrement.""";
 
     // ── Le journal de passe (reprise sans rappeler Shazam) ────────────────────────────────────────────────────────
@@ -1117,10 +1211,31 @@ public final class SongRecRename {
             int n = new TagWriter().writeIdentityOnly(p.toFile(), audioExt(p), t, other);
             if (other) out.println("  ✂ autre morceau que « " + old.artist + " — " + old.title + " » : " + n + " ancien(s) tag(s) effacé(s)");
             out.println("  ♬ " + describe(info, " — "));
+            writeMusicBrainzIds(p, info);
             return true;
         } catch (Exception e) {
             out.println("  ⚠ erreur tags : " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
             return false;
+        }
+    }
+
+    /** Identifiants MusicBrainz et AcoustID, aux emplacements de Picard (ceux que Lidarr et beets lisent). Seulement
+     *  quand AcoustID a confirmé l'enregistrement ; un format que jaudiotagger n'écrit pas champ par champ est laissé. */
+    void writeMusicBrainzIds(Path p, Info info) {
+        if (info.recordingMbid.isEmpty()) return;
+        Map<FieldKey, String> f = new LinkedHashMap<>();
+        f.put(FieldKey.MUSICBRAINZ_TRACK_ID, info.recordingMbid);
+        if (!info.artistMbid.isEmpty()) f.put(FieldKey.MUSICBRAINZ_ARTISTID, info.artistMbid);
+        if (!info.releaseMbid.isEmpty()) f.put(FieldKey.MUSICBRAINZ_RELEASEID, info.releaseMbid);
+        if (!info.releaseGroupMbid.isEmpty()) f.put(FieldKey.MUSICBRAINZ_RELEASE_GROUP_ID, info.releaseGroupMbid);
+        if (!info.albumArtistMbid.isEmpty()) f.put(FieldKey.MUSICBRAINZ_RELEASEARTISTID, info.albumArtistMbid);
+        if (!info.releaseTrackMbid.isEmpty()) f.put(FieldKey.MUSICBRAINZ_RELEASE_TRACK_ID, info.releaseTrackMbid);
+        if (!info.acoustidId.isEmpty()) f.put(FieldKey.ACOUSTID_ID, info.acoustidId);
+        try {
+            new TagWriter().writeFields(p.toFile(), f, Map.of());
+            out.println("  ⓜ identifiants MusicBrainz écrits (enregistrement " + info.recordingMbid + ")");
+        } catch (Exception e) {
+            out.println("  ⚠ identifiants MusicBrainz non écrits : " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
         }
     }
 
@@ -1139,6 +1254,8 @@ public final class SongRecRename {
     private final Recognizer primary, fallback;
     /** Attente quand Shazam bloque encore après les essais de SongRecClient (avant de réessayer le même fichier). */
     long throttleWaitMs = 10 * 60_000L;
+    /** Au-delà, Shazam seul (un extrait) ne suffit pas : sans confirmation d'AcoustID, c'est un mix, laissé tel quel. */
+    int maxShazamOnlySeconds = 15 * 60;
 
     SongRecRename(PrintStream out, Recognizer primary, Recognizer fallback) {
         this.out = out;
@@ -1224,7 +1341,7 @@ public final class SongRecRename {
         out.println(total + " fichier(s) audio trouvé(s)." + (mode.isEmpty() ? "" : "  [" + String.join(", ", mode) + "]"));
         out.println();
 
-        int renamed = 0, tagged = 0, moved = 0, skipped = 0, failed = 0;
+        int renamed = 0, tagged = 0, moved = 0, skipped = 0, failed = 0, doubtful = 0;
         Path top = root != null && path.startsWith(root) ? root : (Files.isDirectory(path) ? path : path.getParent());
 
         for (int i = 0; i < total; i++) {
@@ -1269,9 +1386,31 @@ public final class SongRecRename {
                     continue;
                 }
                 source = "SongRec";
-                if (info == null) {
+                String refus = null;
+                if (info != null) {
+                    Avis avis = verifier(filepath, info);   // Shazam confronté aux tags et à AcoustID
+                    refus = avis.refus();
+                    info = avis.info();
+                    if (info != null) source = avis.source();
+                } else {
                     info = safely(fallback, filepath);   // repli 1 : AcoustID / MusicBrainz
-                    if (info != null) source = "AcoustID";
+                    if (info != null) {
+                        Info actuel = currentIdentity(filepath);
+                        Quality q = audioQuality(filepath);
+                        int sec = q == null ? 0 : (int) Math.round(q.length());
+                        if (com.opentagger.model.FileEntry.isDurationMismatch(sec, info.mbDurationSec))
+                            refus = "AcoustID entend " + nomme(info) + ", mais pas avec cette durée";
+                        else if (actuel != null && autreMorceau(actuel, info))
+                            refus = "AcoustID entend " + nomme(info) + ", les tags disent " + nomme(actuel) + " : à vérifier";
+                        if (refus != null) info = null;
+                        else source = "AcoustID";
+                    }
+                }
+                if (refus != null) {
+                    out.println("  ? " + refus + " : laissé tel quel");
+                    doubtful++;
+                    if (journal != null) journal.write(rec("fichier", filepath.toString(), "echec", true, "doute", refus));
+                    continue;
                 }
                 if (info == null) {
                     info = readExistingTags(filepath);  // repli 2 : tags existants valables
@@ -1298,6 +1437,8 @@ public final class SongRecRename {
                     if (root != null) {
                         Path result = moveToLidarr(filepath, info, root, a.dryRun, folders, dupes, top);
                         if (result != null) { moved++; filepath = result; } else skipped++;
+                    } else if (a.keepNames) {
+                        out.println("  · nom gardé");
                     } else {
                         Path result = doRename(filepath, info, a.dryRun, dupes);
                         if (result != null) { renamed++; filepath = result; } else skipped++;
@@ -1321,6 +1462,7 @@ public final class SongRecRename {
         if (dupes != null) parts.add(dupes.removed + " doublon(s) écarté(s), " + String.format(Locale.FRANCE, "%.1f", dupes.freed / 1e9) + " Go");
         parts.add(skipped + " ignoré(s)");
         parts.add(failed + " non reconnu(s)");
+        parts.add(doubtful + " douteux laissé(s) tel(s) quel(s)");
         out.println("\nTerminé : " + String.join(", ", parts) + ".");
         if (dupes != null && dupes.removed > 0 && !a.delete && !a.dryRun) out.println("Quarantaine, à vider une fois vérifiée : " + dupes.quarantine);
         if (journal != null && !a.dryRun) out.println("Journal : " + journal.path);
