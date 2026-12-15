@@ -820,6 +820,23 @@ public class MetadataCache implements AutoCloseable {
         return stamps("SELECT path, size, mtime, ts FROM skipped_verdicts");
     }
 
+    /** Chemins identifiés ET enregistrés par OpenTagger depuis {@code since} (historique écrit à l'enregistrement). null si la
+     *  base est illisible : on ne sait pas, et dans le doute rien n'est remis en attente. */
+    public synchronized java.util.Set<String> identifiedSince(long since) {
+        if (conn == null) return null;
+        java.util.Set<String> set = PathIdentity.newPathSet();
+        try (PreparedStatement ps = conn.prepareStatement("SELECT path FROM file_history WHERE ts >= ?")) {
+            ps.setLong(1, since);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) set.add(rs.getString(1));
+            }
+        } catch (Exception e) {
+            LOG.warning("identifiedSince: " + e.getMessage());
+            return null;
+        }
+        return set;
+    }
+
     private Map<String, DecisionStamp> stamps(String sql) {
         Map<String, DecisionStamp> out = new java.util.HashMap<>();
         if (conn == null) return out;

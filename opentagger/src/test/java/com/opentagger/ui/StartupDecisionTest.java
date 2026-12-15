@@ -29,7 +29,7 @@ public class StartupDecisionTest {
     private static DecisionStamp at(long ts) { return new DecisionStamp(SIZE, MTIME, ts); }
 
     private static StartupDecision decide(boolean tagged, DecisionStamp pending, DecisionStamp verdict) {
-        return MainFrame.startupDecision(tagged, pending, verdict, SIZE, MTIME, RULES, NOW);
+        return MainFrame.startupDecision(tagged, pending, verdict, SIZE, MTIME, RULES, NOW, true);
     }
 
     @Test public void aReidentificationOfATaggedFileIsOfferedAgainNotThrownAway() {
@@ -50,10 +50,23 @@ public class StartupDecisionTest {
     }
 
     @Test public void aChangedFileOrAnExpiredVerdictMeansNothing() {
-        assertEquals(StartupDecision.NONE, MainFrame.startupDecision(true, at(RULES + 1), null, SIZE + 1, MTIME, RULES, NOW));
-        assertEquals(StartupDecision.NONE, MainFrame.startupDecision(false, null, at(RULES + 1), SIZE, MTIME + 1, RULES, NOW));
+        assertEquals(StartupDecision.NONE, MainFrame.startupDecision(true, at(RULES + 1), null, SIZE + 1, MTIME, RULES, NOW, true));
+        assertEquals(StartupDecision.NONE, MainFrame.startupDecision(false, null, at(RULES + 1), SIZE, MTIME + 1, RULES, NOW, true));
         long later = RULES + 40 * 86_400_000L;
-        assertEquals(StartupDecision.NONE, MainFrame.startupDecision(false, null, at(RULES + 1), SIZE, MTIME, RULES, later));
+        assertEquals(StartupDecision.NONE, MainFrame.startupDecision(false, null, at(RULES + 1), SIZE, MTIME, RULES, later, true));
+    }
+
+    private static StartupDecision stale(boolean tagged, DecisionStamp pending, DecisionStamp verdict) {
+        return MainFrame.startupDecision(tagged, pending, verdict, SIZE, MTIME, RULES, NOW, false);
+    }
+
+    @Test public void aFileTaggedBeforeTheCurrentRulesIsReanalysedLikeSongKong() {
+        assertEquals("MBID d'un autre logiciel ou ancienne version : réanalysé", StartupDecision.REDO, stale(true, null, null));
+        assertEquals("pas tagué : simplement en attente", StartupDecision.NONE, stale(false, null, null));
+        assertEquals("déjà réanalysé, en attente d'enregistrement", StartupDecision.RESTORE, stale(true, at(RULES + 1), null));
+        assertEquals("réanalysé sans succès avec les règles actuelles : tags gardés, pas refait à chaque démarrage",
+                StartupDecision.NONE, stale(true, null, at(RULES + 1)));
+        assertEquals("enregistré avec les règles actuelles : reste tagué", StartupDecision.NONE, decide(true, null, null));
     }
 
     @Test public void theLatestDecisionWins() {
@@ -74,6 +87,9 @@ public class StartupDecisionTest {
             assertEquals(MTIME, s.mtime());
             assertTrue(s.ts() > 0);
             assertNotNull(c.verdictStamps().get(p + "2"));
+            c.recordFileTagging(p + "3", "mbid");
+            assertTrue(c.identifiedSince(System.currentTimeMillis() - 60_000).contains(p + "3"));
+            assertTrue(!c.identifiedSince(System.currentTimeMillis() + 60_000).contains(p + "3"));
             c.deletePendingIdentified(p);
         }
     }

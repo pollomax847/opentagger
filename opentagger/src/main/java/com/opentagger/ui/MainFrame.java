@@ -1073,11 +1073,19 @@ public class MainFrame extends JFrame {
      * <li>verdict « Ignoré » de moins de 30 jours, règles actuelles, fichier non tagué → VERDICT ;</li>
      * <li>l'un ou l'autre pris par une ANCIENNE version ({@code rulesSince}) → fichier tagué : REDO (ré-identification
      *     forcée, tags gardés si elle échoue) ; non tagué : NONE (il repasse simplement en attente).</li>
+     * <li>aucune décision gardée, fichier tagué mais pas identifié par OpenTagger avec les règles actuelles
+     *     ({@code taggedWithCurrentRules} faux : tags d'un autre logiciel, d'une ancienne version, ou fichier jamais enregistré
+     *     depuis) → REDO. Demande de l'utilisateur (2026-12-15, « 33 300 audios déjà identifiés, impossible ; à chaque scan il
+     *     faut tout réanalyser comme SongKong ») : son SongKong est réglé pour ne rien sauter (isIgnorePreviouslyCheckedFiles
+     *     =false), alors qu'ici un MBID ou une date OT_TAGGEDDATE suffisait à classer « Tagué » pour toujours — des fichiers
+     *     tagués « Inf Y Ventas +593980… », album « [Unknown Album] », année 0001 n'étaient jamais revus. Un fichier identifié
+     *     avec les règles actuelles n'est pas refait à chaque démarrage : la bibliothèque entière prend des semaines, et
+     *     tout recommencer à chaque redémarrage ne finirait jamais.</li>
      * </ul>
      * Si les deux existent, la plus récente compte.
      */
     static StartupDecision startupDecision(boolean tagged, MetadataCache.DecisionStamp pending, MetadataCache.DecisionStamp verdict,
-                                           long size, long mtime, long rulesSince, long now) {
+                                           long size, long mtime, long rulesSince, long now, boolean taggedWithCurrentRules) {
         boolean pend = pending != null && pending.size() == size && pending.mtime() == mtime;
         boolean verd = verdict != null && verdict.size() == size && verdict.mtime() == mtime
                 && now - verdict.ts() <= MetadataCache.SKIPPED_VERDICT_DAYS * 24 * 3600_000L;
@@ -1093,7 +1101,7 @@ public class MainFrame extends JFrame {
             if (verdict.ts() >= rulesSince) return tagged ? StartupDecision.NONE : StartupDecision.VERDICT;
             return tagged ? StartupDecision.REDO : StartupDecision.NONE;
         }
-        return StartupDecision.NONE;
+        return tagged && !taggedWithCurrentRules ? StartupDecision.REDO : StartupDecision.NONE;
     }
 
     private java.util.concurrent.CompletableFuture<Object[]> decisionStamps;
@@ -1108,9 +1116,10 @@ public class MainFrame extends JFrame {
             decisionStampsAt = now;
             decisionStamps = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
                 try (MetadataCache c = new MetadataCache()) {
-                    return new Object[]{ c.pendingStamps(), c.verdictStamps() };
+                    return new Object[]{ c.pendingStamps(), c.verdictStamps(),
+                            c.identifiedSince(TaggingWorker.IDENTIFY_RULES_SINCE) };
                 } catch (Exception e) {
-                    return new Object[]{ java.util.Map.of(), java.util.Map.of() };
+                    return new Object[]{ java.util.Map.of(), java.util.Map.of(), null };
                 }
             });
         }
@@ -4829,11 +4838,16 @@ public class MainFrame extends JFrame {
                         @SuppressWarnings("unchecked")
                         java.util.Map<String, MetadataCache.DecisionStamp> verdictStamps =
                                 (java.util.Map<String, MetadataCache.DecisionStamp>) stamps[1];
+                        @SuppressWarnings("unchecked")
+                        java.util.Set<String> identifiedNow = (java.util.Set<String>) stamps[2];
                         String abs = ff.getAbsolutePath();
+                        // Base illisible (null) : dans le doute, un fichier tagué reste « Tagué ».
+                        boolean taggedWithCurrentRules = !Config.get().bool("tagging.reanalyze_tagged", true)
+                                || identifiedNow == null || identifiedNow.contains(abs);
                         StartupDecision d = size <= 0 ? StartupDecision.NONE : startupDecision(wasPreviouslyTagged,
                                 Config.get().bool("tagging.persist_pending", true) ? pendingStamps.get(abs) : null,
                                 Config.get().bool("tagging.remember_skipped", true) ? verdictStamps.get(abs) : null,
-                                size, mtime, TaggingWorker.IDENTIFY_RULES_SINCE, System.currentTimeMillis());
+                                size, mtime, TaggingWorker.IDENTIFY_RULES_SINCE, System.currentTimeMillis(), taggedWithCurrentRules);
                         com.opentagger.model.TagInfo restored =
                                 d == StartupDecision.RESTORE ? cache.loadPendingIdentified(abs, size, mtime) : null;
                         MetadataCache.SkippedVerdict verdict =
@@ -4966,12 +4980,12 @@ public class MainFrame extends JFrame {
                             entry.status  = com.opentagger.model.FileEntry.Status.IDENTIFIED;
                             entry.message = I18n.t("Identification retrouvée (pas encore enregistrée)");
                         } else if (wasTagged && chunk.length > 7 && Boolean.TRUE.equals(chunk[7])) {
-                            // Décision prise par une ancienne version : refaite avec les règles actuelles, sans rien
-                            // déplacer si elle échoue (tags actuels gardés).
+                            // Tagué sans avoir été identifié avec les règles actuelles (ancienne version, autre logiciel) :
+                            // réanalysé, sans rien déplacer si cela échoue (tags actuels gardés). Voir startupDecision.
                             entry.status               = com.opentagger.model.FileEntry.Status.PENDING;
                             entry.forceReidentify      = true;
                             entry.keepInPlaceIfSkipped = true;
-                            entry.message              = I18n.t("Décision d'une ancienne version — refaite avec les règles actuelles");
+                            entry.message              = I18n.t("Tagué avant les règles actuelles — réanalysé (tags gardés en cas d'échec)");
                             redo.add(entry.file.getAbsolutePath());
                         } else if (wasTagged) {
                             // Les tags corrects sont DÉJÀ dans le fichier (entry.current)
@@ -4994,8 +5008,8 @@ public class MainFrame extends JFrame {
                 if (!redo.isEmpty()) {
                     int total = redoneWithCurrentRules.addAndGet(redo.size());
                     if (total / 1000 != (total - redo.size()) / 1000 || total == redo.size())
-                        System.out.println("[OT] Décisions d'une ancienne version : " + total
-                                + " fichier(s) tagué(s) à refaire avec les règles actuelles (tags gardés en cas d'échec).");
+                        System.out.println("[OT] Réanalyse : " + total
+                                + " fichier(s) tagué(s) avant les règles actuelles remis en attente (tags gardés en cas d'échec).");
                 }
                 feedLate(late);
                 long now = System.currentTimeMillis();
