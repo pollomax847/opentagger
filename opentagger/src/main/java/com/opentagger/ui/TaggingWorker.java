@@ -570,9 +570,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
      * <p>Pourquoi (2026-12-15, demande de l'utilisateur : « cela bloque les audios et les nouvelles corrections ») :
      * 18 791 identifications gardées en attente, faites par d'anciennes versions, et ~3 660 verdicts « Ignoré » de 30 jours
      * empêchaient les corrections suivantes d'atteindre ces fichiers.
-     * <ul><li>2026-12-15 19:38 — une édition par album (95d5311), appariement optimal des pistes.</li></ul>
+     * <ul><li>2026-12-15 19:38 — une édition par album (95d5311), appariement optimal des pistes.</li>
+     *     <li>2026-12-15 20:59 — un fichier coupé (décodé sur une partie de la durée annoncée) n'est plus identifié.</li></ul>
      */
-    static final long IDENTIFY_RULES_SINCE = java.time.LocalDateTime.of(2026, 12, 15, 19, 38)
+    static final long IDENTIFY_RULES_SINCE = java.time.LocalDateTime.of(2026, 12, 15, 20, 59)
             .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
 
     /** Retient le verdict « Ignoré » pour les prochains démarrages (voir MetadataCache.skipped_verdicts). Une identification
@@ -698,6 +699,11 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                     // s'affichait aussi pour un .mp3 déjà conforme). Un fichier qui a déjà échoué, inchangé depuis, n'est pas retenté.
                     java.nio.file.Path earlier;
                     if (!srcExt.equals(fmt.ext)) {
+                        int[] cut = com.opentagger.TranscodeFailureMemory.shared().cut(srcPath);
+                        if (cut != null) {
+                            markCut(entry, fichier, cut[0], cut[1]);
+                            return;
+                        }
                         if (com.opentagger.TranscodeFailureMemory.shared().known(srcPath)) {
                             log(I18n.t("  transcodage ignoré : ce fichier a déjà échoué (flux abîmé) et n'a pas changé"));
                         } else if ((earlier = com.opentagger.AudioTranscoder.earlierConversion(srcPath, fmt)) != null) {
@@ -727,6 +733,10 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                                 // Retenu seulement si le fichier lui-même est en cause (flux abîmé), jamais pour un échec passager (disque
                                 // plein, ffmpeg absent, délai dépassé) : une contre-vérification de lecture indépendante tranche, comme
                                 // pour le bouton « Transcoder ».
+                                if (txEx instanceof com.opentagger.AudioTranscoder.IncompleteSourceException inc) {
+                                    com.opentagger.TranscodeFailureMemory.shared().rememberCut(srcPath, inc.readableSec, inc.declaredSec);
+                                    throw txEx;
+                                }
                                 String m = String.valueOf(txEx.getMessage());
                                 com.opentagger.AudioTranscoder checker = new com.opentagger.AudioTranscoder();
                                 boolean damaged = com.opentagger.AudioTranscoder.isUnreadableSourceError(m)
@@ -737,6 +747,9 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                             }
                         }
                     }
+                } catch (com.opentagger.AudioTranscoder.IncompleteSourceException inc) {
+                    markCut(entry, fichier, inc.readableSec, inc.declaredSec);
+                    return;
                 } catch (Exception txEx) {
                     log(I18n.t("  transcode WARN: %s — poursuite sans transcodage", txEx.getMessage()));
                 }
@@ -4279,6 +4292,20 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     }
 
     /** Identification en attente remplacée par un verdict « Ignoré » ou une erreur : ne plus la retrouver au démarrage. */
+    /** Fichier coupé (ne se décode que sur {@code readableSec} des {@code declaredSec} que son en-tête annonce) : ni identifié, ni tagué,
+     *  ni déplacé. Vu le 2026-12-15 dans le dossier des téléchargements inachevés de slskd : « Love Strikes » (53 s lisibles sur 244 s)
+     *  identifié à 92 et promis à la bibliothèque, aucune vérification de durée ne le voyant puisque l'en-tête FLAC dit 244 s. Laissé
+     *  en place : le logiciel de téléchargement peut encore le terminer, et sinon il est à retélécharger. */
+    static void markCut(FileEntry entry, File fichier, int readableSec, int declaredSec) {
+        entry.status = FileEntry.Status.SKIPPED;
+        entry.skipReason = com.opentagger.model.SkipReason.UNREADABLE;
+        entry.keepInPlaceIfSkipped = true;
+        entry.message = I18n.t("Fichier coupé : %s lisibles sur %s — téléchargement inachevé ? À retélécharger",
+                FileTableModel.formatDuration(readableSec), FileTableModel.formatDuration(declaredSec));
+        log(I18n.t("▶ SKIP   %s (fichier coupé : %s lisibles sur %s)", fichier.getName(),
+                FileTableModel.formatDuration(readableSec), FileTableModel.formatDuration(declaredSec)));
+    }
+
     private static void forgetPending(FileEntry entry) {
         try (MetadataCache c = new MetadataCache()) {
             c.deletePendingIdentified(entry.file.getAbsolutePath());

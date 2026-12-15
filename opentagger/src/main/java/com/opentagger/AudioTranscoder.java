@@ -14,6 +14,19 @@ import java.util.concurrent.TimeUnit;
  */
 public class AudioTranscoder {
 
+    /** La source ne se décode que sur une partie de la durée qu'elle annonce : fichier coupé (téléchargement inachevé, copie
+     *  interrompue). Son en-tête (FLAC, M4A) déclare pourtant la durée complète, donc aucune autre vérification de durée ne le
+     *  voit : sans cette distinction, le morceau était identifié, tagué et rangé dans la bibliothèque à moitié (2026-12-15). */
+    public static final class IncompleteSourceException extends IOException {
+        public final int readableSec;
+        public final int declaredSec;
+        public IncompleteSourceException(String message, int readableSec, int declaredSec) {
+            super(message);
+            this.readableSec = readableSec;
+            this.declaredSec = declaredSec;
+        }
+    }
+
     public enum Format {
         MP3 ("mp3",  "mp3",  "libmp3lame", true,  "mp3"),
         FLAC("flac", "flac", "flac",        false, "flac"),
@@ -90,7 +103,7 @@ public class AudioTranscoder {
             try {
                 return transcodeOnce(source, format, bitrateKbps, deleteSource, dest, keepCover);
             } catch (IOException e) {
-                if (!keepCover) throw e;
+                if (!keepCover || e instanceof IncompleteSourceException) throw e;   // coupé : sans pochette, il le serait autant
                 Files.deleteIfExists(dest);
                 return transcodeOnce(source, format, bitrateKbps, deleteSource, dest, false);
             }
@@ -190,8 +203,9 @@ public class AudioTranscoder {
         int dstSec = AudioDuration.probeSeconds(part.toAbsolutePath().toString());
         if (srcSec > 0 && dstSec >= 0 && !durationsMatch(srcSec, dstSec)) {
             Files.deleteIfExists(part);
-            throw new IOException("Transcodage incomplet : " + dstSec + " s au lieu de " + srcSec
-                    + " s (flux source abîmé) — source conservée");
+            String msg = "Transcodage incomplet : " + dstSec + " s au lieu de " + srcSec + " s (flux source abîmé) — source conservée";
+            if (dstSec < srcSec) throw new IncompleteSourceException(msg, dstSec, srcSec);
+            throw new IOException(msg);
         }
         Files.move(part, dest, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         // Durée de la source inconnue : on ne peut pas prouver que la conversion est complète, donc on ne supprime rien.
