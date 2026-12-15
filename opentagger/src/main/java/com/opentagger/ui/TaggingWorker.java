@@ -561,8 +561,27 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             com.opentagger.model.SkipReason.DURATION_MISMATCH, com.opentagger.model.SkipReason.GROUP_MISMATCH,
             com.opentagger.model.SkipReason.PODCAST_PROBABLE, com.opentagger.model.SkipReason.UNREADABLE);
 
-    /** Retient le verdict « Ignoré » pour les prochains démarrages (voir MetadataCache.skipped_verdicts). */
+    /**
+     * Date du dernier changement des règles d'identification. Une décision gardée d'une session à l'autre (identification
+     * pas encore enregistrée, verdict « Ignoré ») prise AVANT n'est plus réutilisée : le fichier est refait avec les règles
+     * actuelles (voir MainFrame.startupDecision). À AVANCER à chaque changement qui modifie ce que l'identification
+     * décide — pas pour un changement d'interface ou d'enregistrement.
+     *
+     * <p>Pourquoi (2026-12-15, demande de l'utilisateur : « cela bloque les audios et les nouvelles corrections ») :
+     * 18 791 identifications gardées en attente, faites par d'anciennes versions, et ~3 660 verdicts « Ignoré » de 30 jours
+     * empêchaient les corrections suivantes d'atteindre ces fichiers.
+     * <ul><li>2026-12-15 19:38 — une édition par album (95d5311), appariement optimal des pistes.</li></ul>
+     */
+    static final long IDENTIFY_RULES_SINCE = java.time.LocalDateTime.of(2026, 12, 15, 19, 38)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+
+    /** Retient le verdict « Ignoré » pour les prochains démarrages (voir MetadataCache.skipped_verdicts). Une identification
+     *  gardée en attente pour ce fichier est oubliée : la dernière décision est ce verdict, pas elle. */
     static void rememberVerdict(FileEntry entry) {
+        // Pas pour un échec passager (réseau, Shazam saturé) : l'ancienne décision reste, le fichier sera refait.
+        boolean lasting = entry.status == FileEntry.Status.ERROR || (entry.status == FileEntry.Status.SKIPPED
+                && (entry.skipReason == null || LASTING_VERDICTS.contains(entry.skipReason)));
+        if (lasting) forgetPending(entry);
         if (entry.status != FileEntry.Status.SKIPPED || !Config.get().bool("tagging.remember_skipped", true)) return;
         if (entry.skipReason != null && !LASTING_VERDICTS.contains(entry.skipReason)) return;
         java.io.File f = (entry.currentPath != null ? entry.currentPath : entry.file.toPath()).toFile();
@@ -4099,6 +4118,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             applyTrackOfRelease(t, tl, en.getValue());
             log(I18n.t("  Album entier → %s : « %s » → « %s » (la release explique les %d morceaux du dossier)",
                     e.filename(), before, tl.album(), m.slots()));
+            persistPending(e);
             publish(e);
         }
         return true;
@@ -4153,6 +4173,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                 String before = t.album;
                 applyTrackOfRelease(t, tl, tr);
                 log(I18n.t("  Cohérence d'album → %s : « %s » → « %s »", e.filename(), before, tl.album()));
+                persistPending(e);
                 publish(e);
             }
         }
@@ -4241,6 +4262,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
                     log(I18n.t("  Même édition que le reste du dossier → %s : %s → « %s » [%s] (%d/%d pistes du dossier dessus)",
                             e.filename(), before, plan.release().album(), shortId(plan.release().releaseMbid()),
                             plan.explained(), plan.total()));
+                    persistPending(e);
                     publish(e);
                 }
             }
@@ -4254,6 +4276,23 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     private static FolderReleaseAligner.FileTrack siblingTrack(String path, TagInfo t) {
         return new FolderReleaseAligner.FileTrack(path, t.title, t.artist, t.durationSec, intOrZero(t.track),
                 intOrZero(t.discNo), t.recordingMbid, t.releaseMbid, t.releaseGroupMbid, t.album, false);
+    }
+
+    /** Identification en attente remplacée par un verdict « Ignoré » ou une erreur : ne plus la retrouver au démarrage. */
+    private static void forgetPending(FileEntry entry) {
+        try (MetadataCache c = new MetadataCache()) {
+            c.deletePendingIdentified(entry.file.getAbsolutePath());
+            if (entry.currentPath != null) c.deletePendingIdentified(entry.currentPath.toAbsolutePath().toString());
+        } catch (Exception ignored) { /* au pire retrouvée au prochain démarrage, comme avant */ }
+    }
+
+    /** Résultat en attente modifié après coup (cohérence d'album, même édition que le dossier) : la copie gardée pour le
+     *  prochain démarrage suit, sinon c'est l'ancienne qui serait retrouvée. */
+    private void persistPending(FileEntry e) {
+        if (e.result == null || !Config.get().bool("tagging.persist_pending", true)) return;
+        File f = e.currentPath != null ? e.currentPath.toFile() : e.file;
+        try { cache.savePendingIdentified(f.getAbsolutePath(), f.length(), f.lastModified(), e.result); }
+        catch (Exception ignored) { /* simple économie au prochain démarrage */ }
     }
 
     private static String shortId(String mbid) {

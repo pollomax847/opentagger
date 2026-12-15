@@ -629,6 +629,7 @@ public class CorrectionsPanel extends JPanel {
             applied.add(st);
             n++;
         }
+        persistPending(applied);
         if (n == 0 && changed == 0) return applied;
         String msg = I18n.t("Album en plusieurs éditions : %d fichier(s) rattaché(s) à l'édition de leur album — vérifie puis "
                 + "« Enregistrer ».", n) + (changed > 0 ? I18n.t(" (%d modifié(s) entre-temps, laissé(s) tels quels)", changed) : "");
@@ -637,9 +638,25 @@ public class CorrectionsPanel extends JPanel {
         return applied;
     }
 
+    /** Les éditions préparées sont aussi gardées pour le prochain démarrage (sinon l'ancienne identification en attente
+     *  serait retrouvée). Hors EDT : lit la taille et la date des fichiers. */
+    private static void persistPending(List<Staged> applied) {
+        if (applied.isEmpty() || !Config.get().bool("tagging.persist_pending", true)) return;
+        List<Staged> copy = new ArrayList<>(applied);
+        Thread.ofVirtual().start(() -> {
+            try (MetadataCache c = new MetadataCache()) {
+                for (Staged st : copy) {
+                    File f = st.from().path().toFile();
+                    if (f.isFile()) c.savePendingIdentified(f.getAbsolutePath(), f.length(), f.lastModified(), st.tags());
+                }
+            } catch (Exception ignored) { /* au pire, à refaire après un redémarrage */ }
+        });
+    }
+
     /** Annule des éditions préparées et pas encore enregistrées. @return nombre de fichiers remis comme avant */
     private int unstageEditions(List<Staged> applied) {
         int n = 0;
+        List<Staged> undone = new ArrayList<>();
         for (Staged st : applied) {
             FileEntry e = st.from().e();
             if (e.status != FileEntry.Status.IDENTIFIED || e.result != st.tags()) continue;   // enregistré ou repris depuis
@@ -647,8 +664,21 @@ public class CorrectionsPanel extends JPanel {
             e.status = st.from().status();
             e.message = "";
             tableModel.update(e);
+            undone.add(st);
             n++;
         }
+        // Ce qui était gardé pour le prochain démarrage redevient l'identification d'avant (ou rien, si le fichier était
+        // déjà enregistré).
+        Thread.ofVirtual().start(() -> {
+            try (MetadataCache c = new MetadataCache()) {
+                for (Staged st : undone) {
+                    File f = st.from().path().toFile();
+                    if (st.from().status() == FileEntry.Status.IDENTIFIED && st.from().result() != null && f.isFile())
+                        c.savePendingIdentified(f.getAbsolutePath(), f.length(), f.lastModified(), st.from().result());
+                    else c.deletePendingIdentified(f.getAbsolutePath());
+                }
+            } catch (Exception ignored) { /* au pire retrouvée au prochain démarrage */ }
+        });
         return n;
     }
 

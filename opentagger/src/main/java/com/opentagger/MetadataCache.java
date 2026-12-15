@@ -10,6 +10,7 @@ import java.sql.*;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Logger;
 
 /**
@@ -198,6 +199,9 @@ public class MetadataCache implements AutoCloseable {
                         json  TEXT    NOT NULL,
                         ts    INTEGER NOT NULL
                     )""");
+                // Date de chaque identification en attente, lue au démarrage sans charger les tags (« ts » est rangé après le
+                // json : sans cet index couvrant, SQLite lirait les ~200 Mo de tags pour 18 000 lignes).
+                st.execute("CREATE INDEX IF NOT EXISTS idx_pending_stamp ON pending_identified(path, size, mtime, ts)");
                 st.execute("""
                     CREATE TABLE IF NOT EXISTS image_cache (
                         key   TEXT    PRIMARY KEY,
@@ -803,6 +807,28 @@ public class MetadataCache implements AutoCloseable {
     }
 
     /** L'identification mémorisée pour ce fichier, SEULEMENT si le fichier est inchangé (même taille, même date) ; sinon {@code null}. */
+    /** Taille, date de modification du fichier et date de la décision (identification en attente, verdict « Ignoré »). */
+    public record DecisionStamp(long size, long mtime, long ts) {}
+
+    /** Toutes les identifications en attente d'enregistrement, sans leurs tags (voir idx_pending_stamp). */
+    public synchronized Map<String, DecisionStamp> pendingStamps() {
+        return stamps("SELECT path, size, mtime, ts FROM pending_identified INDEXED BY idx_pending_stamp");
+    }
+
+    /** Tous les verdicts « Ignoré » retenus. */
+    public synchronized Map<String, DecisionStamp> verdictStamps() {
+        return stamps("SELECT path, size, mtime, ts FROM skipped_verdicts");
+    }
+
+    private Map<String, DecisionStamp> stamps(String sql) {
+        Map<String, DecisionStamp> out = new java.util.HashMap<>();
+        if (conn == null) return out;
+        try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(sql)) {
+            while (rs.next()) out.put(rs.getString(1), new DecisionStamp(rs.getLong(2), rs.getLong(3), rs.getLong(4)));
+        } catch (Exception e) { LOG.fine("stamps: " + e.getMessage()); }
+        return out;
+    }
+
     public synchronized TagInfo loadPendingIdentified(String path, long size, long mtime) {
         if (conn == null || path == null) return null;
         try (PreparedStatement ps = conn.prepareStatement("SELECT size, mtime, json FROM pending_identified WHERE path=?")) {

@@ -1062,6 +1062,61 @@ public class MainFrame extends JFrame {
      * (2026-12-05) avaient perdu leur artiste mais gardaient OT_TAGGEDDATE et un MBID ; considérés « tagués », ils n'étaient
      * plus jamais identifiés, et la passe complète refusait de les compléter (artiste vide, impossible de vérifier le MBID).
      */
+    /** Au démarrage, ce qu'on fait d'une décision gardée d'une session précédente (voir {@link #startupDecision}). */
+    enum StartupDecision { NONE, RESTORE, VERDICT, REDO }
+
+    /**
+     * Décision gardée d'une session précédente pour un fichier resté identique (même taille, même date) :
+     * <ul>
+     * <li>identification pas encore enregistrée, prise avec les règles actuelles → RESTORE (« à enregistrer »), même si
+     *     le fichier était déjà tagué : c'est une ré-identification à proposer, pas à jeter ;</li>
+     * <li>verdict « Ignoré » de moins de 30 jours, règles actuelles, fichier non tagué → VERDICT ;</li>
+     * <li>l'un ou l'autre pris par une ANCIENNE version ({@code rulesSince}) → fichier tagué : REDO (ré-identification
+     *     forcée, tags gardés si elle échoue) ; non tagué : NONE (il repasse simplement en attente).</li>
+     * </ul>
+     * Si les deux existent, la plus récente compte.
+     */
+    static StartupDecision startupDecision(boolean tagged, MetadataCache.DecisionStamp pending, MetadataCache.DecisionStamp verdict,
+                                           long size, long mtime, long rulesSince, long now) {
+        boolean pend = pending != null && pending.size() == size && pending.mtime() == mtime;
+        boolean verd = verdict != null && verdict.size() == size && verdict.mtime() == mtime
+                && now - verdict.ts() <= MetadataCache.SKIPPED_VERDICT_DAYS * 24 * 3600_000L;
+        if (pend && verd) {
+            if (pending.ts() >= verdict.ts()) verd = false;
+            else pend = false;
+        }
+        if (pend) {
+            if (pending.ts() >= rulesSince) return StartupDecision.RESTORE;
+            return tagged ? StartupDecision.REDO : StartupDecision.NONE;
+        }
+        if (verd) {
+            if (verdict.ts() >= rulesSince) return tagged ? StartupDecision.NONE : StartupDecision.VERDICT;
+            return tagged ? StartupDecision.REDO : StartupDecision.NONE;
+        }
+        return StartupDecision.NONE;
+    }
+
+    private java.util.concurrent.CompletableFuture<Object[]> decisionStamps;
+    private long decisionStampsAt;
+    private final java.util.concurrent.atomic.AtomicInteger redoneWithCurrentRules = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Dates des décisions gardées (identifications en attente, verdicts), lues une fois pour tous les dossiers du démarrage
+     *  — relues pour un scan lancé plus de 10 min après. */
+    private synchronized java.util.concurrent.CompletableFuture<Object[]> decisionStamps() {
+        long now = System.currentTimeMillis();
+        if (decisionStamps == null || (decisionStamps.isDone() && now - decisionStampsAt > 10 * 60_000L)) {
+            decisionStampsAt = now;
+            decisionStamps = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try (MetadataCache c = new MetadataCache()) {
+                    return new Object[]{ c.pendingStamps(), c.verdictStamps() };
+                } catch (Exception e) {
+                    return new Object[]{ java.util.Map.of(), java.util.Map.of() };
+                }
+            });
+        }
+        return decisionStamps;
+    }
+
     static boolean alreadyTagged(com.opentagger.model.TagInfo ti, boolean inHistory) {
         if (ti == null || ti.artist.isBlank() || ti.title.isBlank()) return false;
         return inHistory || !ti.taggedDate.isBlank() || !ti.recordingMbid.isBlank();
@@ -4583,6 +4638,7 @@ public class MainFrame extends JFrame {
                     java.util.concurrent.CompletableFuture.supplyAsync(() -> new Object[]{
                         cache.loadTaggedPaths(), acquireScanCacheMap(cache)
                     });
+                java.util.concurrent.CompletableFuture<Object[]> stampsFuture = decisionStamps();
                 try {
 
                 // Publication dans l'ORDRE DE FIN RÉEL (ExecutorCompletionService) plutôt que dans
@@ -4764,17 +4820,27 @@ public class MainFrame extends JFrame {
                         if (wasPreviouslyTagged && ti.durationSec >= Config.get().djMixMinDurationSec()
                                 && needsLongFormatRecheck(ti, cache.fileHistoryRow(ff.getAbsolutePath())))
                             wasPreviouslyTagged = false;
-                        // Identification faite lors d'une session précédente mais jamais enregistrée (app fermée ou arrêtée entre-temps) :
-                        // on la retrouve ici, à condition que le fichier soit resté identique. Lue hors EDT.
-                        com.opentagger.model.TagInfo restored = null;
-                        if (!wasPreviouslyTagged && size > 0 && Config.get().bool("tagging.persist_pending", true))
-                            restored = cache.loadPendingIdentified(ff.getAbsolutePath(), size, mtime);
-                        // [6] : verdict « Ignoré » d'une session précédente, fichier inchangé (voir MetadataCache.skipped_verdicts).
-                        MetadataCache.SkippedVerdict verdict = null;
-                        if (!wasPreviouslyTagged && restored == null && size > 0 && Config.get().bool("tagging.remember_skipped", true))
-                            verdict = cache.loadSkippedVerdict(ff.getAbsolutePath(), size, mtime);
+                        // Décision d'une session précédente, fichier resté identique (voir startupDecision) : identification pas
+                        // encore enregistrée [4], verdict « Ignoré » [6], ou fichier à refaire avec les règles actuelles [7].
+                        Object[] stamps = stampsFuture.join();
+                        @SuppressWarnings("unchecked")
+                        java.util.Map<String, MetadataCache.DecisionStamp> pendingStamps =
+                                (java.util.Map<String, MetadataCache.DecisionStamp>) stamps[0];
+                        @SuppressWarnings("unchecked")
+                        java.util.Map<String, MetadataCache.DecisionStamp> verdictStamps =
+                                (java.util.Map<String, MetadataCache.DecisionStamp>) stamps[1];
+                        String abs = ff.getAbsolutePath();
+                        StartupDecision d = size <= 0 ? StartupDecision.NONE : startupDecision(wasPreviouslyTagged,
+                                Config.get().bool("tagging.persist_pending", true) ? pendingStamps.get(abs) : null,
+                                Config.get().bool("tagging.remember_skipped", true) ? verdictStamps.get(abs) : null,
+                                size, mtime, TaggingWorker.IDENTIFY_RULES_SINCE, System.currentTimeMillis());
+                        com.opentagger.model.TagInfo restored =
+                                d == StartupDecision.RESTORE ? cache.loadPendingIdentified(abs, size, mtime) : null;
+                        MetadataCache.SkippedVerdict verdict =
+                                d == StartupDecision.VERDICT ? cache.loadSkippedVerdict(abs, size, mtime) : null;
                         // [5] : coquille vide (aucun son) — voir ShellCleaner.
-                        return new Object[]{ entry, ti, wasPreviouslyTagged, size, restored, ShellCleaner.isShell(ff, size), verdict };
+                        return new Object[]{ entry, ti, wasPreviouslyTagged, size, restored, ShellCleaner.isShell(ff, size), verdict,
+                                d == StartupDecision.REDO };
                     });
                 }, this::isCancelled, true);
                 } finally {
@@ -4831,6 +4897,7 @@ public class MainFrame extends JFrame {
             @SuppressWarnings("unchecked")
             protected void process(List<Object[]> chunks) {
                 List<FileEntry> late = new ArrayList<>();
+                List<String> redo = new ArrayList<>();
                 for (Object[] chunk : chunks) {
                     if (chunk[0] == PHASE1_START_MARKER) {
                         bulkStarted = true;
@@ -4892,15 +4959,25 @@ public class MainFrame extends JFrame {
                                 tableModel.removeEntries(java.util.Set.of(gone));
                                 addedByThisScan.remove(gone);
                             });
+                        } else if (chunk.length > 4 && chunk[4] instanceof com.opentagger.model.TagInfo restoredTags) {
+                            // Avant « déjà tagué » : une ré-identification pas encore enregistrée d'un fichier tagué était
+                            // jetée ici jusqu'au 2026-12-15 (15 673 sur 18 791), et jamais refaite.
+                            entry.result  = restoredTags;
+                            entry.status  = com.opentagger.model.FileEntry.Status.IDENTIFIED;
+                            entry.message = I18n.t("Identification retrouvée (pas encore enregistrée)");
+                        } else if (wasTagged && chunk.length > 7 && Boolean.TRUE.equals(chunk[7])) {
+                            // Décision prise par une ancienne version : refaite avec les règles actuelles, sans rien
+                            // déplacer si elle échoue (tags actuels gardés).
+                            entry.status               = com.opentagger.model.FileEntry.Status.PENDING;
+                            entry.forceReidentify      = true;
+                            entry.keepInPlaceIfSkipped = true;
+                            entry.message              = I18n.t("Décision d'une ancienne version — refaite avec les règles actuelles");
+                            redo.add(entry.file.getAbsolutePath());
                         } else if (wasTagged) {
                             // Les tags corrects sont DÉJÀ dans le fichier (entry.current)
                             // Pas besoin de charger un TagInfo depuis l'historique en mémoire
                             entry.status  = com.opentagger.model.FileEntry.Status.TAGGED;
                             entry.message = "";
-                        } else if (chunk.length > 4 && chunk[4] instanceof com.opentagger.model.TagInfo restoredTags) {
-                            entry.result  = restoredTags;
-                            entry.status  = com.opentagger.model.FileEntry.Status.IDENTIFIED;
-                            entry.message = I18n.t("Identification retrouvée (pas encore enregistrée)");
                         } else if (chunk.length > 6 && chunk[6] instanceof MetadataCache.SkippedVerdict v) {
                             entry.status       = com.opentagger.model.FileEntry.Status.SKIPPED;
                             entry.skipReason   = skipReasonOf(v.reason());
@@ -4911,6 +4988,14 @@ public class MainFrame extends JFrame {
                         tableModel.update(entry);
                         if (entry.selected && entry.status == FileEntry.Status.PENDING) late.add(entry);
                     }
+                }
+                // Pas besoin de ReidentifyInFlight : tant qu'il n'est pas refait, le fichier garde sa décision ancienne et
+                // repasse ici au prochain démarrage (et sa liste, réécrite à chaque fichier, deviendrait énorme).
+                if (!redo.isEmpty()) {
+                    int total = redoneWithCurrentRules.addAndGet(redo.size());
+                    if (total / 1000 != (total - redo.size()) / 1000 || total == redo.size())
+                        System.out.println("[OT] Décisions d'une ancienne version : " + total
+                                + " fichier(s) tagué(s) à refaire avec les règles actuelles (tags gardés en cas d'échec).");
                 }
                 feedLate(late);
                 long now = System.currentTimeMillis();
@@ -5279,9 +5364,10 @@ public class MainFrame extends JFrame {
             // la fin du scan de ce dossier.
             if (e.awaitingScan) continue;
             matched.add(hit);
-            // IDENTIFIED : identifié dans CETTE session (donc déjà sans beets/Headphones), en attente
-            // d'enregistrement — rien à refaire.
-            if (e.status == FileEntry.Status.PROCESSING || e.status == FileEntry.Status.IDENTIFIED) continue;
+            // IDENTIFIED (pas encore enregistré) : refait aussi — demande de l'utilisateur 2026-12-15, ces résultats pouvaient
+            // venir d'une ancienne version et bloquaient les nouvelles corrections. Si un Enregistrement le prend au même
+            // moment, il écrit l'ancien résultat puis la ré-identification en propose un nouveau : rien n'est perdu.
+            if (e.status == FileEntry.Status.PROCESSING) continue;
             e.status               = FileEntry.Status.PENDING;
             e.message              = "";
             e.result               = null;
