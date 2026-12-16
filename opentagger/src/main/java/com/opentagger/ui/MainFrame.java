@@ -4618,7 +4618,15 @@ public class MainFrame extends JFrame {
             // phase 1 (lots de 200 ms), d'où ce filtre aussi à l'ajout.
             final java.util.Set<FileEntry> notFiles = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
             private void feedLate(List<FileEntry> late) {
-                if (late.isEmpty() || !TaggingWorker.enqueueLate(late)) return;
+                if (late.isEmpty()) return;
+                if (!TaggingWorker.enqueueLate(late)) {
+                    // Aucun lot en cours : en lancer un sans attendre la fin d'un dossier. Le taguage automatique ne
+                    // démarrait qu'à la fin du scan d'un dossier de démarrage ; le 2026-12-16 (07:31), MyBook et
+                    // Toshiba/Musique tenaient les 2 places de scan, aucun dossier ne finissait, et 34 000 fichiers
+                    // lus et en attente sont restés plus d'une heure sans être traités. Pas après « Arrêter ».
+                    if (Config.get().autoTagOnScan() && !taggingStoppedByUser) scheduleAutoTaggingFollowUp();
+                    return;
+                }
                 int before = lateFed;
                 lateFed += late.size();
                 if (before / 1000 != lateFed / 1000) {
@@ -5119,6 +5127,7 @@ public class MainFrame extends JFrame {
     }
 
     private void startTagging(boolean selOnly) {
+        taggingStoppedByUser = false;
         // btnTagAll reste désactivé du tout premier instant de la préparation (ligne ~3590) jusqu'à
         // la toute fin du run (resetBtns()) — un signal "déjà en cours" disponible IMMÉDIATEMENT,
         // contrairement à WorkerHub.current(TAGGING) qui ne se remplit qu'après coup (voir
@@ -5546,7 +5555,11 @@ public class MainFrame extends JFrame {
      * son propre mécanisme d'arrêt (stopNow()/cancel(), voir WorkerHub.TaskHandle.cancel()) ;
      * WorkerHub.cancelAll() les appelle tous d'un coup, plus besoin d'énumérer les champs ici.
      */
+    /** « Arrêter » : le taguage ne repart pas tout seul au fil du scan (voir feedLate) tant qu'on ne le relance pas. */
+    private volatile boolean taggingStoppedByUser;
+
     private void stopAll() {
+        taggingStoppedByUser = true;
         WorkerHub.get().cancelAll();
         NowTagging.clear();   // la carte « En cours » se vide tout de suite, sans attendre la fin des fils annulés
 
