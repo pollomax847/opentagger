@@ -1683,8 +1683,33 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
         if (folder == null) return null;
         java.util.Optional<AlbumFirst.Decision> d = albumFirstCache.computeIfAbsent(folder, this::decideAlbumFirst);
         if (d.isEmpty()) return null;
-        MusicBrainzClient.ReleaseTrack tr = d.get().trackById().get(fichier.getAbsolutePath());
+        MusicBrainzClient.ReleaseTrack tr = trackOf(d.get().trackById(), fichier.getAbsolutePath());
         return tr == null ? null : AlbumFirst.toTagInfo(d.get().release(), tr);
+    }
+
+    /** Piste de ce fichier dans la décision du dossier. Une décision prise sur le .flac d'origine vaut aussi pour sa
+     *  conversion (transcode.auto_before_tag : même chemin, autre extension) — sinon le fichier converti n'en profitait pas. */
+    static MusicBrainzClient.ReleaseTrack trackOf(java.util.Map<String, MusicBrainzClient.ReleaseTrack> byId, String path) {
+        MusicBrainzClient.ReleaseTrack tr = byId.get(path);
+        if (tr != null) return tr;
+        String key = withoutExtension(path);
+        for (var e : byId.entrySet()) if (withoutExtension(e.getKey()).equals(key)) return e.getValue();
+        return null;
+    }
+
+    static String withoutExtension(String path) {
+        int dot = path.lastIndexOf('.'), slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        return dot > slash ? path.substring(0, dot) : path;
+    }
+
+    /** Le fichier tel qu'il existe à présent : une piste du dossier convertie entre-temps par un autre fil (source supprimée,
+     *  transcode.delete_source) porte le même nom avec l'extension du format de conversion. Le 2026-12-16, le vote des
+     *  empreintes calculait encore l'empreinte des .flac déjà supprimés (35 échecs fpcalc), chacun après une attente du disque. */
+    static File currentFileOf(String path, String convertedExt) {
+        File f = new File(path);
+        if (f.exists() || convertedExt == null || convertedExt.isBlank()) return f;
+        File g = new File(withoutExtension(path) + "." + convertedExt);
+        return g.exists() ? g : f;
     }
 
     // Fichiers du lot par dossier d'album, calculé UNE fois (pas un parcours de tout le lot par dossier : 100 000 fichiers ×
@@ -1777,6 +1802,12 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
      * identifiée ne doit pas recalculer toutes les empreintes). Les réponses sont gardées par AcoustIdClient : chaque fichier
      * les réutilise ensuite pour sa propre identification, sans second calcul. Réglage : matching.album_vote.
      */
+    private static String convertedExt() {
+        if (!Config.get().transcodeAutoBeforeTag()) return null;
+        try { return com.opentagger.AudioTranscoder.Format.fromId(Config.get().transcodeFormat()).ext; }
+        catch (Exception e) { return null; }
+    }
+
     private AlbumFirst.Decision voteByFingerprints(Path folder, List<AlbumFirst.Track> group, AlbumFirst.Hints hints) {
         if (!useAcoustId || !Config.get().bool("matching.album_vote", true) || Config.get().acoustidKey().isBlank()) return null;
         int n = group.size();
@@ -1790,7 +1821,7 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             if (isCancelled() || Thread.currentThread().isInterrupted()) return null;
             List<AcoustIdClient.ReleaseHit> hits;
             try {
-                hits = aid.releaseHits(new File(t.id()), com.opentagger.AlbumVote.MIN_SCORE);
+                hits = aid.releaseHits(currentFileOf(t.id(), convertedExt()), com.opentagger.AlbumVote.MIN_SCORE);
             } catch (InterruptedException ie) {
                 Thread.currentThread().interrupt();
                 return null;
