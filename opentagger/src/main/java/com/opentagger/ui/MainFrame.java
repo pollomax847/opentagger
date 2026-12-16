@@ -77,12 +77,12 @@ public class MainFrame extends JFrame {
 
     // ── Stats live (chips cliquables = filtre statut, remplace l'ancien menu déroulant) ───
     private FilterTab  lblStatTotal, lblStatTagged, lblStatIdentified, lblStatSkipped,
-                       lblStatError, lblStatPending;
+                       lblStatError, lblStatPending, lblStatReading;
     // « ✕ Effacer le filtre » : visible seulement quand un filtre posé ailleurs (motif d'échec, problème « À corriger »)
     // restreint le tableau sans que la bande de filtres le montre.
     private JLabel     lblClearFilter;
     private static final int FILTER_ALL = 0, FILTER_PENDING = 1, FILTER_TAGGED = 2,
-                              FILTER_SKIPPED = 3, FILTER_ERROR = 4, FILTER_IDENTIFIED = 5;
+                              FILTER_SKIPPED = 3, FILTER_ERROR = 4, FILTER_IDENTIFIED = 5, FILTER_READING = 6;
     private int activeStatusFilter = FILTER_ALL;
     // Filtre supplémentaire, indépendant des chips ci-dessus — activé depuis NonIdentifiedReportDialog
     // (double-clic sur une catégorie), combiné (.and()) avec les filtres texte/statut dans
@@ -2157,8 +2157,13 @@ public class MainFrame extends JFrame {
         lblStatSkipped    = new FilterTab(I18n.t("Non identifiés"), FILTER_SKIPPED,    false);
         lblStatError      = new FilterTab(I18n.t("Erreurs"),        FILTER_ERROR,      false);
         lblStatPending    = new FilterTab(I18n.t("En attente"),     FILTER_PENDING,    false);
+        // Fichiers listés par le scan mais dont les tags (et la décision gardée : identifié, tagué…) ne sont pas encore
+        // lus. Comptés « En attente » jusqu'au 2026-12-16 : après un redémarrage, tout semblait « non identifié » pendant
+        // le scan (« TOUT 3 756 · EN ATTENTE 3 756 »), alors que les identifications gardées reviennent à la lecture.
+        lblStatReading    = new FilterTab(I18n.t("Lecture"),        FILTER_READING,    false);
+        lblStatReading.setToolTipText(I18n.t("Tags pas encore lus par le scan : leur statut (identifié, tagué, en attente…) s'affiche à la lecture"));
         for (FilterTab t : new FilterTab[]{lblStatTotal, lblStatIdentified, lblStatTagged,
-                lblStatSkipped, lblStatError, lblStatPending}) p.add(t);
+                lblStatSkipped, lblStatError, lblStatPending, lblStatReading}) p.add(t);
 
         lblClearFilter = new JLabel(I18n.t("✕ Effacer le filtre"));
         lblClearFilter.setForeground(ThemeManager.ACCENT);
@@ -2307,7 +2312,7 @@ public class MainFrame extends JFrame {
             albumTreeModel.flushIfDirty();
             restoreTableSelection(sel);
         }
-        int tagged = 0, identified = 0, skipped = 0, error = 0, pending = 0;
+        int tagged = 0, identified = 0, skipped = 0, error = 0, pending = 0, reading = 0;
         long libraryBytes = 0;
         // Chips de statut (hors "Total") : TOUJOURS le vrai compte global par statut, sur
         // tableModel.allEntries() (jamais affecté par le filtre, contrairement à getRowCount()/
@@ -2321,6 +2326,7 @@ public class MainFrame extends JFrame {
         // second nombre du chip "Total" ci-dessous continuent de refléter le filtre actif.
         for (FileEntry e : tableModel.allEntries()) {
             libraryBytes += e.sizeBytes;
+            if (isReading(e)) { reading++; continue; }
             switch (e.status) {
                 case TAGGED     -> tagged++;
                 case IDENTIFIED -> identified++;
@@ -2355,6 +2361,7 @@ public class MainFrame extends JFrame {
         lblStatSkipped   .update(number(skipped),      activeStatusFilter == FILTER_SKIPPED,    skipped > 0, skipped > 0);
         lblStatError     .update(number(error),        activeStatusFilter == FILTER_ERROR,      error > 0, error > 0);
         lblStatPending   .update(number(pending),      activeStatusFilter == FILTER_PENDING,    false, pending > 0);
+        lblStatReading   .update(number(reading),      activeStatusFilter == FILTER_READING,    false, reading > 0);
         if (lblClearFilter != null)
             lblClearFilter.setVisible(activeSkipReasonFilter != null || activeEntryFilter != null);
 
@@ -3336,6 +3343,11 @@ public class MainFrame extends JFrame {
 
     private CardLayout detailCardLayout;
     private JPanel     detailCards;
+
+    /** Listé par le scan, tags pas encore lus : son statut réel n'est pas encore connu (voir lblStatReading). */
+    static boolean isReading(FileEntry e) {
+        return e.awaitingScan && e.status == FileEntry.Status.PENDING;
+    }
 
     /** Montre les tags (un fichier ou plusieurs sélectionnés) ou la phrase « Aucun fichier sélectionné ». */
     private void showFileDetail(boolean show) {
@@ -5065,6 +5077,7 @@ public class MainFrame extends JFrame {
                     for (FileEntry fe : addedByThisScan) {
                         if (!fe.awaitingScan) continue;
                         fe.awaitingScan = false;
+                        tableModel.update(fe);
                         if (fe.selected && fe.status == FileEntry.Status.PENDING) unsettled.add(fe);
                     }
                     feedLate(unsettled);
@@ -8005,7 +8018,9 @@ public class MainFrame extends JFrame {
 
         if (statusSel != FILTER_ALL) {
             java.util.function.Predicate<FileEntry> statusPred = switch (statusSel) {
-                case FILTER_PENDING    -> e -> e.status == FileEntry.Status.PENDING || e.status == FileEntry.Status.PROCESSING;
+                case FILTER_PENDING    -> e -> !isReading(e)
+                                                   && (e.status == FileEntry.Status.PENDING || e.status == FileEntry.Status.PROCESSING);
+                case FILTER_READING    -> MainFrame::isReading;
                 case FILTER_IDENTIFIED -> e -> e.status == FileEntry.Status.IDENTIFIED;
                 case FILTER_TAGGED     -> e -> e.status == FileEntry.Status.TAGGED;
                 case FILTER_SKIPPED    -> e -> e.status == FileEntry.Status.SKIPPED;

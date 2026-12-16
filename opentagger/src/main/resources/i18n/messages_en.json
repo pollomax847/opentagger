@@ -2299,5 +2299,7 @@
   "Tagué avant les règles actuelles — réanalysé (tags gardés en cas d'échec)": "Tagged before the current rules — analysed again (tags kept if it fails)",
   "Format long (%d min) — non identifié, tags du fichier gardés": "Long format (%d min) — not identified, file tags kept",
   "Non identifié — tags du fichier gardés (rien trouvé par AcoustID, Shazam ni MusicBrainz)": "Not identified — file tags kept (nothing found by AcoustID, Shazam or MusicBrainz)",
-  "  SKIPPED %s": "  SKIPPED %s"
+  "  SKIPPED %s": "  SKIPPED %s",
+  "Lecture": "Reading",
+  "Tags pas encore lus par le scan : leur statut (identifié, tagué, en attente…) s'affiche à la lecture": "Tags not read by the scan yet: their status (identified, tagged, pending…) shows once read"
 }
