@@ -3340,6 +3340,7 @@ public class MainFrame extends JFrame {
     /** Montre les tags (un fichier ou plusieurs sélectionnés) ou la phrase « Aucun fichier sélectionné ». */
     private void showFileDetail(boolean show) {
         if (detailCards != null) detailCardLayout.show(detailCards, show ? "file" : "empty");
+        if (nowTaggingCard != null) nowTaggingCard.setCompact(show);
     }
 
     /**

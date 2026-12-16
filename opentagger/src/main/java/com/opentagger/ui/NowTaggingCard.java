@@ -30,13 +30,31 @@ public class NowTaggingCard extends JComponent {
 
     /** Autant de lignes que de fichiers tagués en parallèle (batch.threads) — 2026-12-06, demande utilisateur : « 12 fichiers »
      *  annoncés mais 4 affichés (la limite à 4 venait du style « Rétro » du 2026-12-05). Au-delà, « et N autre(s) ». */
-    static int maxRows() {
+    static int fullRows() {
         return Math.max(4, com.opentagger.Config.get().batchThreads());
     }
 
-    /** Lignes un peu plus serrées dès qu'il y en a plus de 4, pour laisser de la place au détail du fichier en dessous. */
+    /** Lignes montrées quand un fichier est sélectionné. Avec 12 lignes (~450 px), la carte repoussait le détail du fichier
+     *  hors de l'écran : titre, artiste, album… n'apparaissaient plus pendant le taguage (signalé le 2026-12-16). */
+    static final int ROWS_WITH_DETAIL = 3;
+
+    private boolean compact;
+
+    int maxRows() {
+        return compact ? ROWS_WITH_DETAIL : fullRows();
+    }
+
+    /** Vrai quand le détail d'un fichier est affiché sous la carte : la carte se réduit pour lui laisser la place. */
+    void setCompact(boolean compact) {
+        if (this.compact == compact) return;
+        this.compact = compact;
+        revalidate();
+        repaint();
+    }
+
+    /** Lignes un peu plus serrées dès qu'il y en a plus de 4, ou que le détail d'un fichier est affiché en dessous. */
     private int rowH() {
-        return items.size() > 4 ? ROW_H_COMPACT : ROW_H;
+        return compact || items.size() > 4 ? ROW_H_COMPACT : ROW_H;
     }
 
     private final Supplier<List<String>> tasks;
@@ -71,7 +89,7 @@ public class NowTaggingCard extends JComponent {
         repaint();
     }
 
-    private static int rowsShown(List<NowTagging.Item> l) {
+    int rowsShown(List<NowTagging.Item> l) {
         int max = maxRows();
         return l.size() <= max ? l.size() : max + 1;   // + une ligne « et N autres »
     }
