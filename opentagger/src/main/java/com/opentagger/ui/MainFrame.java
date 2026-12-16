@@ -4912,6 +4912,7 @@ public class MainFrame extends JFrame {
             protected void process(List<Object[]> chunks) {
                 List<FileEntry> late = new ArrayList<>();
                 List<String> redo = new ArrayList<>();
+                List<FileEntry> keptUnverified = new ArrayList<>();
                 for (Object[] chunk : chunks) {
                     if (chunk[0] == PHASE1_START_MARKER) {
                         bulkStarted = true;
@@ -4973,6 +4974,13 @@ public class MainFrame extends JFrame {
                                 tableModel.removeEntries(java.util.Set.of(gone));
                                 addedByThisScan.remove(gone);
                             });
+                        } else if (chunk.length > 4 && chunk[4] instanceof com.opentagger.model.TagInfo restoredTags
+                                && MetadataCache.SOURCE_UNVERIFIED_TAGS.equals(restoredTags.identificationSource)
+                                && !Config.get().bool("tagging.write_unverified_tags", false)) {
+                            // Repli « tags existants » gardé par une session précédente : pas une identification (voir
+                            // TaggingWorker.markKeptUnverified) — converti une fois, puis retenu comme verdict.
+                            TaggingWorker.markKeptUnverified(entry, new ArrayList<>(List.of(restoredTags)));
+                            keptUnverified.add(entry);
                         } else if (chunk.length > 4 && chunk[4] instanceof com.opentagger.model.TagInfo restoredTags) {
                             // Avant « déjà tagué » : une ré-identification pas encore enregistrée d'un fichier tagué était
                             // jetée ici jusqu'au 2026-12-15 (15 673 sur 18 791), et jamais refaite.
@@ -5005,6 +5013,8 @@ public class MainFrame extends JFrame {
                 }
                 // Pas besoin de ReidentifyInFlight : tant qu'il n'est pas refait, le fichier garde sa décision ancienne et
                 // repasse ici au prochain démarrage (et sa liste, réécrite à chaque fichier, deviendrait énorme).
+                // Une seule tâche, les écritures à la suite : pas de rafale de connexions concurrentes sur la base.
+                if (!keptUnverified.isEmpty()) Thread.ofVirtual().start(() -> keptUnverified.forEach(TaggingWorker::rememberVerdict));
                 if (!redo.isEmpty()) {
                     int total = redoneWithCurrentRules.addAndGet(redo.size());
                     if (total / 1000 != (total - redo.size()) / 1000 || total == redo.size())

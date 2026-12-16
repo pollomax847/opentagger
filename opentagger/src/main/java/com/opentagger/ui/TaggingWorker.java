@@ -893,6 +893,12 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
             // MB comparable au seuil habituel, même raisonnement que SOURCE_UNVERIFIED_TAGS.
             boolean unverifiedFallback = MetadataCache.SOURCE_UNVERIFIED_TAGS.equals(lastFindTagsSource.get())
                     || MetadataCache.SOURCE_BANDCAMP.equals(lastFindTagsSource.get());
+            if (MetadataCache.SOURCE_UNVERIFIED_TAGS.equals(lastFindTagsSource.get())
+                    && !Config.get().bool("tagging.write_unverified_tags", false)) {
+                if (encodingRepaired) writeEncodingRepair(entry, fichier);
+                markKeptUnverified(entry, results);
+                return;
+            }
             if (best.score < seuil && !unverifiedFallback) {
                 boolean songRecOnly = MetadataCache.SOURCE_SONGREC.equals(lastFindTagsSource.get())
                         && best.recordingMbid.isBlank();
@@ -4292,6 +4298,26 @@ public class TaggingWorker extends SwingWorker<Void, FileEntry> {
     }
 
     /** Identification en attente remplacée par un verdict « Ignoré » ou une erreur : ne plus la retrouver au démarrage. */
+    /**
+     * Rien de confirmé (AcoustID, Shazam, MusicBrainz épuisés, ou format long jamais cherché) : le repli « tags existants »
+     * (score 50) n'est plus présenté comme une identification. Le fichier est « Non identifié — tags du fichier gardés » :
+     * rien d'écrit, rien de déplacé, verdict retenu 30 jours, la proposition reste en suggestion. Demande de l'utilisateur
+     * (2026-12-16) : 142 de ces fichiers figuraient parmi les 10 587 « Identifiés » de la nuit, et « Enregistrer tout » les
+     * aurait réécrits comme vérifiés — dont « Carry Me, Path: F:\Musiques\Itunes\… » en artiste, et un titre coupé.
+     * Réglage tagging.write_unverified_tags=true pour l'ancien comportement.
+     */
+    static void markKeptUnverified(FileEntry entry, List<TagInfo> results) {
+        entry.candidates = results;
+        entry.status = FileEntry.Status.SKIPPED;
+        entry.skipReason = com.opentagger.model.SkipReason.NOT_IDENTIFIED;
+        entry.keepInPlaceIfSkipped = true;
+        int sec = entry.current != null ? entry.current.durationSec : 0;
+        entry.message = sec >= Config.get().djMixMinDurationSec()
+                ? I18n.t("Format long (%d min) — non identifié, tags du fichier gardés", sec / 60)
+                : I18n.t("Non identifié — tags du fichier gardés (rien trouvé par AcoustID, Shazam ni MusicBrainz)");
+        log(I18n.t("  SKIPPED %s", entry.message));
+    }
+
     /** Fichier coupé (ne se décode que sur {@code readableSec} des {@code declaredSec} que son en-tête annonce) : ni identifié, ni tagué,
      *  ni déplacé. Vu le 2026-12-15 dans le dossier des téléchargements inachevés de slskd : « Love Strikes » (53 s lisibles sur 244 s)
      *  identifié à 92 et promis à la bibliothèque, aucune vérification de durée ne le voyant puisque l'en-tête FLAC dit 244 s. Laissé
