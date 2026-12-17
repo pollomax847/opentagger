@@ -1982,7 +1982,8 @@ public class MainFrame extends JFrame {
             TagInfo tags = e.activeTags();
             String artist = !tags.albumArtist.isBlank() ? tags.albumArtist : tags.artist;
             File file = e.currentPath != null ? e.currentPath.toFile() : e.file;
-            byKey.put(key, new CoverFlowPanel.AlbumTile(key, AlbumGrouping.title(e), artist, file));
+            byKey.put(key, new CoverFlowPanel.AlbumTile(key, AlbumGrouping.title(e), artist, file,
+                    tags.releaseMbid, tags.releaseGroupMbid));
             coverFlowRepresentative.put(key, e);
         }
         List<CoverFlowPanel.AlbumTile> tiles = new ArrayList<>(byKey.values());

@@ -1506,6 +1506,7 @@
   "Récupérer le nombre d'écoutes Last.fm pour les fichiers tagués": "Fetch the Last.fm play count for the tagged files",
   "Extraire un CD audio ou copier un CD de données": "Extract an audio CD or copy a data CD",
   "Cover Flow — %d / %d — %s": "Cover Flow — %d / %d — %s",
+  "Aucun album identifié ou tagué à afficher": "No identified or tagged album to show",
   "Identifiés": "Identified",
   "Débit et temps restant estimé, sur les ~12 dernières minutes": "Rate and estimated time remaining, over the last ~12 minutes",
   "Identifiés  %s": "Identified  %s",

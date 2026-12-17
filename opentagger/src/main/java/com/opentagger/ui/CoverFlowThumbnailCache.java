@@ -20,9 +20,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
- * Cache de vignettes pour {@link CoverFlowPanel} — décode la pochette embarquée d'un fichier déjà
- * tagué (même technique que {@code MainFrame.loadCoverThumb()} : jaudiotagger → premier artwork →
- * {@code ImageIO}), la met à l'échelle et lui compose un reflet miroir UNE SEULE FOIS par album, puis
+ * Cache de vignettes pour {@link CoverFlowPanel} — décode la pochette embarquée d'un fichier (même
+ * technique que {@code MainFrame.loadCoverThumb()} : jaudiotagger → premier artwork → {@code ImageIO}),
+ * sinon celle du dossier (cover.jpg, folder.jpg…), sinon — album identifié pas encore enregistré, donc
+ * sans pochette dans le fichier — celle du Cover Art Archive que l'Enregistrement posera (même cache
+ * d'images que lui, rien n'est téléchargé deux fois). La met à l'échelle et lui compose un reflet miroir UNE SEULE FOIS par album, puis
  * met le résultat en cache — jamais recalculé à chaque frame d'animation, c'est la décision de perf
  * la plus importante de Cover Flow (voir le plan). Toutes les structures internes ne sont mutées que
  * sur l'EDT (les tâches de fond ne font que décoder ; leur résultat revient via
@@ -30,10 +32,12 @@ import java.util.concurrent.Future;
  */
 public class CoverFlowThumbnailCache {
 
-    public static final int TILE_SIZE          = 220;
+    /** 300 px (220 avant le 2026-12-17) : la pochette centrale fait ~350 px dans la fenêtre principale,
+     *  un bitmap de 220 px agrandi d'autant y devenait flou. */
+    public static final int TILE_SIZE          = 300;
     private static final int REFLECTION_HEIGHT = TILE_SIZE / 2;
     private static final int COMPOSITE_HEIGHT  = TILE_SIZE + REFLECTION_HEIGHT;
-    private static final int LRU_CAPACITY      = 80;
+    private static final int LRU_CAPACITY      = 48;   // fenêtre de préchargement : 13 albums ; ~26 Mo au plus
     // Pool dédié et volontairement petit (2, pas le pool "batch.threads" utilisé pour le taguage
     // réseau) — voir MainFrame.scanTagPool, dont le commentaire documente déjà qu'empiler plusieurs
     // pools sur le même disque (potentiellement mécanique/USB) cause un thrashing sévère si Cover
@@ -71,7 +75,12 @@ public class CoverFlowThumbnailCache {
      *  sinon l'un des deux placeholders statiques partagés (jamais confondus, voir le plan). */
     public BufferedImage compositeFor(String key) {
         CoverState s = stateOf(key);
-        if (s == CoverState.LOADED)    return lru.get(key);
+        if (s == CoverState.LOADED) {
+            // Sortie du LRU entre-temps (on est revenu sur un album vu bien plus tôt) : null ici faisait planter le
+            // dessin ; la vignette est redemandée par requestWindow().
+            BufferedImage img = lru.get(key);
+            return img != null ? img : LOADING_COMPOSITE;
+        }
         if (s == CoverState.NO_COVER)  return NO_COVER_COMPOSITE;
         return LOADING_COMPOSITE; // UNREQUESTED et LOADING se rendent identiquement
     }
@@ -85,7 +94,7 @@ public class CoverFlowThumbnailCache {
      * jaudiotagger déjà démarrée (comportement non vérifié sous interruption), {@code cancel(false)}
      * seulement.
      */
-    public void requestWindow(LinkedHashMap<String, File> windowInOrder) {
+    public void requestWindow(LinkedHashMap<String, CoverFlowPanel.AlbumTile> windowInOrder) {
         pending.entrySet().removeIf(en -> {
             if (!windowInOrder.containsKey(en.getKey())) {
                 en.getValue().cancel(false);
@@ -93,20 +102,24 @@ public class CoverFlowThumbnailCache {
             }
             return false;
         });
-        for (Map.Entry<String, File> en : windowInOrder.entrySet()) {
+        for (Map.Entry<String, CoverFlowPanel.AlbumTile> en : windowInOrder.entrySet()) {
             String key = en.getKey();
             CoverState s = stateOf(key);
+            if (s == CoverState.LOADED && !lru.containsKey(key)) s = CoverState.UNREQUESTED;   // sortie du LRU : à relire
             if (s == CoverState.LOADED || s == CoverState.NO_COVER || pending.containsKey(key)) continue;
             state.put(key, CoverState.LOADING);
-            File file = en.getValue();
-            pending.put(key, pool.submit(() -> loadOne(key, file)));
+            CoverFlowPanel.AlbumTile tile = en.getValue();
+            pending.put(key, pool.submit(() -> loadOne(key, tile)));
         }
     }
 
-    private void loadOne(String key, File file) {
+    private void loadOne(String key, CoverFlowPanel.AlbumTile tile) {
+        File file = tile.representativeFile();
         BufferedImage composite;
         try {
             BufferedImage art = readEmbeddedArtwork(file);
+            if (art == null) art = readFolderCover(file);
+            if (art == null) art = readOnlineCover(tile);
             composite = art != null ? buildComposite(art) : null;
         } catch (Throwable t) {
             // Filet de sécurité volontairement large (Throwable, pas juste Exception) : sans lui,
@@ -145,6 +158,37 @@ public class CoverFlowThumbnailCache {
                 return ImageIO.read(in);
             }
         } catch (Exception e) { return null; }
+    }
+
+    private static BufferedImage readFolderCover(File f) {
+        try {
+            java.nio.file.Path p = com.opentagger.TagEnrichment.findLocalCover(f.getParentFile());
+            return p == null ? null : ImageIO.read(p.toFile());
+        } catch (Exception e) { return null; }
+    }
+
+    /** Une connexion au cache par fil du pool (jamais partagée entre fils, comme SaveWorker.cachePool). */
+    private static final ThreadLocal<com.opentagger.MetadataCache> DB =
+            ThreadLocal.withInitial(com.opentagger.MetadataCache::new);
+
+    /** Pochette du Cover Art Archive (édition, sinon album) — mêmes réglages et même clé de cache que l'Enregistrement. */
+    private static BufferedImage readOnlineCover(CoverFlowPanel.AlbumTile tile) {
+        com.opentagger.Config c = com.opentagger.Config.get();
+        com.opentagger.model.TagInfo ti = new com.opentagger.model.TagInfo();
+        ti.releaseMbid      = tile.releaseMbid() == null ? "" : tile.releaseMbid();
+        ti.releaseGroupMbid = tile.releaseGroupMbid() == null ? "" : tile.releaseGroupMbid();
+        if (ti.releaseMbid.isBlank() && ti.releaseGroupMbid.isBlank()) return null;
+        com.opentagger.CaaClient caa = new com.opentagger.CaaClient();
+        java.nio.file.Path p = null;
+        try {
+            if (c.caaReleaseEnabled()) p = caa.downloadFromRelease(ti, DB.get());
+            if (p == null && c.caaReleaseGroupEnabled()) p = caa.downloadFromReleaseGroup(ti, DB.get());
+            return p == null ? null : ImageIO.read(p.toFile());
+        } catch (Exception e) {
+            return null;
+        } finally {
+            if (p != null) try { java.nio.file.Files.deleteIfExists(p); } catch (Exception ignored) {}
+        }
     }
 
     public void shutdown() { pool.shutdownNow(); }
@@ -206,7 +250,7 @@ public class CoverFlowThumbnailCache {
         g.setColor(bg);
         g.fillRoundRect(0, 0, TILE_SIZE, TILE_SIZE, 18, 18);
         g.setColor(glyphColor);
-        g.setFont(g.getFont().deriveFont(Font.PLAIN, 72f));
+        g.setFont(g.getFont().deriveFont(Font.PLAIN, TILE_SIZE * 0.32f));   // une seule fois (placeholders statiques)
         FontMetrics fm = g.getFontMetrics();
         int tx = (TILE_SIZE - fm.stringWidth(glyph)) / 2;
         int ty = (TILE_SIZE - fm.getHeight()) / 2 + fm.getAscent();
