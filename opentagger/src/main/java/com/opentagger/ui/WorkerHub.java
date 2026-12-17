@@ -279,9 +279,14 @@ public final class WorkerHub {
         if ((a == TaskKind.ARTWORK_COMPLETION && b == TaskKind.TAGGING)
                 || (a == TaskKind.TAGGING && b == TaskKind.ARTWORK_COMPLETION)) return false;
         // LIBRARY_FIX ∥ TAGGING (2026-10-13) : le taguage n'écrit rien dans les fichiers et les corrections sautent les
-        // fichiers PROCESSING — même raisonnement que les pochettes ci-dessus. L'Enregistrement, lui, reste exclu.
+        // fichiers PROCESSING — même raisonnement que les pochettes ci-dessus.
         if ((a == TaskKind.LIBRARY_FIX && b == TaskKind.TAGGING)
                 || (a == TaskKind.TAGGING && b == TaskKind.LIBRARY_FIX)) return false;
+        // LIBRARY_FIX ∥ SAVE (2026-12-17) : l'Enregistrement n'écrit que des fichiers IDENTIFIED, et les corrections n'écrivent
+        // jamais dans un fichier IDENTIFIED (champs : en mémoire ; images : laissées à l'Enregistrement, voir
+        // CorrectionsPanel.awaitsSave). Vu en direct : la règle automatique « Identifiants mal écrits » (35 557 fichiers,
+        // ~40 h) refusait « Enregistrer tout » (19:11 puis 06:39) avec 12 278 identifications en attente.
+        if (either(a, b, TaskKind.LIBRARY_FIX, TaskKind.SAVE)) return false;
         if (a == TaskKind.SAVE || b == TaskKind.SAVE) {
             TaskKind other = (a == TaskKind.SAVE) ? b : a;
             // Enregistrer et Tagger touchent des ensembles de fichiers disjoints par construction

@@ -759,7 +759,14 @@ public class CorrectionsPanel extends JPanel {
     }
 
     /** Fix Album Art (voir TagWriter.fixAlbumArt) ; lit au passage les images d'un fichier jamais vérifié. */
+    /** Identifié (l'Enregistrement va réécrire le fichier, peut-être en ce moment même) ou en cours de taguage : une image
+     *  ne se prépare pas en mémoire comme un champ, donc on n'y touche pas — l'Enregistrement pose la pochette lui-même. */
+    static boolean awaitsSave(FileEntry e) {
+        return e != null && (e.status == FileEntry.Status.IDENTIFIED || e.status == FileEntry.Status.PROCESSING);
+    }
+
     private static Map<FileEntry, Map<Field, String>> fixAlbumArt(Journal j, TagWriter writer, FileEntry e, Path p) throws Exception {
+        if (awaitsSave(e)) return Map.of();
         TagWriter.AlbumArtFix r = writer.fixAlbumArt(p.toFile());
         for (TagWriter.Image im : r.removed())
             j.line(p, "COVER_REMOVED", j.saveImage(im) + "|" + im.pictureType() + "|" + nz(im.mime()) + "|" + clean(nz(im.description())), "", false);
@@ -771,6 +778,7 @@ public class CorrectionsPanel extends JPanel {
      *  en ligne lancée à la fin (Compléter les pochettes, pour les fichiers identifiés). Jamais supprimée du dossier. */
     private static Map<FileEntry, Map<Field, String>> coverFromFolder(Journal j, TagWriter writer, FileEntry e, Path p,
                                                                      List<FileEntry> online) throws Exception {
+        if (awaitsSave(e)) return Map.of();
         Path local = TagEnrichment.findLocalCover(p.getParent() == null ? null : p.getParent().toFile());
         if (local == null) { online.add(e); return Map.of(); }
         writer.writeCoverOnly(p.toFile(), local);
